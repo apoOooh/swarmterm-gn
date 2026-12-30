@@ -44,7 +44,7 @@ export interface TerminalTypingStore {
   /** "Done typing here" — used by the Deliver-now buttons, by pane disposal,
    *  and by `noteInput` itself on a submit, all of which want the same thing:
    *  drop this terminal's entries (and move its revision on). */
-  clearTyping: (terminalId: string) => void
+  clearTyping: (terminalId: string, reason?: 'respawn') => void
   /** Voice dictation wrote a draft into this pane: it now holds the user's
    *  unsubmitted line, exactly as if typed. Returns the `lastKeyAt` stamp so
    *  the delayed Enter can tell whether the user touched the line since. */
@@ -56,6 +56,18 @@ export interface TerminalTypingStore {
 
 /** Monotonic across all panes and the whole process. */
 let revCounter = 0
+
+// An ownership watch spans one deliberate restart. Preserve the revision
+// just before that clear so a real input on either side remains visible.
+const restarts = new Map<string, { before: number; after: number }>()
+
+/** Both values increase throughout a pane's lifetime. Keydowns cover a
+ * shortcut with no bytes. Input revisions cover IME, paste and broadcast. */
+export function automationInputRevision(id: string, keyEvents: number): number {
+  const rev = useTerminalTypingStore.getState().inputRev[id] ?? 0
+  const restart = restarts.get(id)
+  return keyEvents + (restart?.after === rev ? restart.before : rev)
+}
 
 export const useTerminalTypingStore = create<TerminalTypingStore>((set, get) => ({
   lastKeyAt: {},
@@ -116,7 +128,7 @@ export const useTerminalTypingStore = create<TerminalTypingStore>((set, get) => 
   // an anchor never outlives the generation it was typed into. The revision
   // is moved on, never removed — a clear is input too, and an attempt that
   // captured the old value must see that something happened.
-  clearTyping: (terminalId) =>
+  clearTyping: (terminalId, reason) =>
     set((s) => {
       // Maps without this id keep their identity: subscribers of `dirty` /
       // `lastKeyAt` must not re-render for a pane that never typed.
@@ -126,11 +138,14 @@ export const useTerminalTypingStore = create<TerminalTypingStore>((set, get) => 
         delete next[terminalId]
         return next
       }
+      const after = ++revCounter
+      if (reason === 'respawn') restarts.set(terminalId, { before: automationInputRevision(terminalId, 0), after })
+      else restarts.delete(terminalId)
       return {
         dirty: without(s.dirty),
         lastKeyAt: without(s.lastKeyAt),
         submitAnchor: without(s.submitAnchor),
-        inputRev: { ...s.inputRev, [terminalId]: ++revCounter }
+        inputRev: { ...s.inputRev, [terminalId]: after }
       }
     })
 }))

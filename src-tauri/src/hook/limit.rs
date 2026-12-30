@@ -33,6 +33,9 @@ pub struct LimitReset {
     pub day: Option<u8>,
     pub hour: u8,
     pub minute: u8,
+    /// Compare to the renderer's local zone without sending text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_zone_code: Option<u32>,
 }
 
 impl LimitReset {
@@ -65,6 +68,9 @@ impl LimitHit {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentLimitEvent {
+    pub identity: String,
+    pub spawn_id: String,
+    pub session_id: String,
     pub terminal_id: String,
     pub window: LimitWindow,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -84,7 +90,11 @@ pub fn classify_limit_text(text: &str) -> Option<LimitHit> {
     let norm = text.trim().replace('\u{2019}', "'").to_lowercase();
     let window = PREFIXES
         .iter()
-        .find(|(p, _)| norm.starts_with(p))
+        .find(|(p, _)| {
+            norm.strip_prefix(p).is_some_and(|tail| {
+                tail.is_empty() || tail.starts_with(" · ") || tail.starts_with(" resets ")
+            })
+        })
         .map(|(_, w)| *w)?;
     Some(LimitHit {
         window,
@@ -113,11 +123,34 @@ fn parse_reset(norm: &str) -> Option<LimitReset> {
         month = Some(m as u8 + 1);
         day = Some(d.parse::<u8>().ok()?);
     }
-    let reset = parse_clock(words.next()?).map(|(hour, minute)| LimitReset {
+    let mut clock = words.next()?.to_owned();
+    if matches!(words.peek(), Some(&"am" | &"pm")) {
+        clock.push_str(words.next()?);
+    }
+    let time_zone_code = match words.next() {
+        None | Some("·") => None,
+        Some(word) => {
+            let zone = word.strip_prefix('(')?.strip_suffix(')')?;
+            if zone.is_empty()
+                || zone.len() > 64
+                || !zone
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"/_+-".contains(&b))
+            {
+                return None;
+            }
+            // FNV-1a, in lockstep with tauri/agent-state.ts::timeZoneCode.
+            Some(zone.bytes().fold(2_166_136_261_u32, |hash, byte| {
+                (hash ^ u32::from(byte)).wrapping_mul(16_777_619)
+            }))
+        }
+    };
+    let reset = parse_clock(&clock).map(|(hour, minute)| LimitReset {
         month,
         day,
         hour,
         minute,
+        time_zone_code,
     })?;
     reset.is_valid().then_some(reset)
 }
@@ -177,7 +210,13 @@ mod tests {
             day,
             hour,
             minute,
+            time_zone_code: None,
         })
+    }
+
+    fn zoned(mut hint: Option<LimitReset>, zone: u32) -> Option<LimitReset> {
+        hint.as_mut()?.time_zone_code = Some(zone);
+        hint
     }
 
     #[test]
@@ -186,7 +225,7 @@ mod tests {
             classify_limit_text("You've hit your 5-hour limit · resets 3:10pm (Europe/Berlin)"),
             Some(LimitHit {
                 window: LimitWindow::FiveHour,
-                reset: reset(None, None, 15, 10)
+                reset: zoned(reset(None, None, 15, 10), 3308453396)
             })
         );
         assert_eq!(
@@ -195,14 +234,14 @@ mod tests {
             ),
             Some(LimitHit {
                 window: LimitWindow::Weekly,
-                reset: reset(Some(12), Some(9), 12, 0)
+                reset: zoned(reset(Some(12), Some(9), 12, 0), 3308453396)
             })
         );
         assert_eq!(
             classify_limit_text("You\u{2019}ve hit your session limit · resets 12am (UTC)"),
             Some(LimitHit {
                 window: LimitWindow::FiveHour,
-                reset: reset(None, None, 0, 0)
+                reset: zoned(reset(None, None, 0, 0), 1033099933)
             })
         );
     }
@@ -210,6 +249,8 @@ mod tests {
     #[test]
     fn limit_ignores_model_limits_api_throttles_and_other_errors() {
         for text in [
+            "You've hit your weekly limit for Opus · resets 3pm",
+            "You've hit your session limits",
             "You've hit your Opus limit · resets 3pm (Europe/Berlin)",
             "You've hit your Sonnet limit · resets Dec 9, 12pm",
             "Request rejected (429)",
@@ -226,6 +267,7 @@ mod tests {
     fn limit_reset_hint_parses_both_clocks_and_drops_garbage() {
         let hit =
             |t: &str| classify_limit_text(&format!("You've hit your 5-hour limit · {t}")).unwrap();
+        assert_eq!(hit("resets 3:10 PM").reset, reset(None, None, 15, 10));
         assert_eq!(hit("resets 11am").reset, reset(None, None, 11, 0));
         assert_eq!(hit("resets 12:30pm").reset, reset(None, None, 12, 30));
         assert_eq!(hit("resets 15:10").reset, reset(None, None, 15, 10));
@@ -273,7 +315,7 @@ mod tests {
         let wire = serde_json::to_string(&hit).unwrap();
         assert_eq!(
             wire,
-            r#"{"window":"weekly","reset":{"month":12,"day":9,"hour":12,"minute":0}}"#
+            r#"{"window":"weekly","reset":{"month":12,"day":9,"hour":12,"minute":0,"timeZoneCode":3308453396}}"#
         );
         assert!(serde_json::from_str::<LimitHit>(r#"{"window":"weekly","text":"x"}"#).is_err());
         assert!(serde_json::from_str::<LimitHit>(

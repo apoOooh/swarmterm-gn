@@ -18,6 +18,7 @@ export type ManagePool = (command: PoolCommand) => Promise<Response>
 const until = new Intl.DateTimeFormat(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' })
 
 export function poolSummary(pool: RemotePool, accounts: Accounts) {
+  if (pool.partial) return 'Some accounts are unavailable. Review this pool on the PC.'
   return pool.members.map(m => accounts.find(a => a.id === m.account)?.name ?? 'Account').join(' → ') || 'No accounts'
 }
 
@@ -44,7 +45,7 @@ export function PoolDialog({ trigger, pool, options, manage, close }: Props) {
   const usable = !!keys.length && !restarted
   const seen = useRef<LaunchAgent>(undefined)
   if (usable) seen.current = options
-  const accounts = seen.current?.accounts ?? []
+  const accounts = (seen.current?.accounts ?? []).filter(a => !seen.current?.pools?.aliases?.includes(a.id))
   const keyOf = (id: string) => seen.current?.pools?.keys?.[id] ?? id
   const accountOf = (key: PoolMember) => accounts.find(a => keyOf(a.id) === key)
   // A removed account keeps the name it was last shown with.

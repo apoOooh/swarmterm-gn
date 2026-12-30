@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   SWITCH_IDLE_DWELL_MS,
+  LIMITED_HOLD_MAX_MS,
+  waiveHolds,
   holdShort,
   invalidates,
   requestSwitch,
@@ -35,6 +37,18 @@ const idle = (over: Partial<SwitchSnapshot> = {}): SwitchSnapshot => ({
   subagents: 0,
   mounted: true,
   ...over
+})
+
+it('never waives a dialog or an unverified stale state after a long limit wait', () => {
+  const bound = { limited: true, waitedMs: LIMITED_HOLD_MAX_MS }
+  for (const agentState of ['idle', 'working', 'blocked'] as const) {
+    const dialog = idle({ agentState, dialog: true, liveComposer: true })
+    expect(switchHold(waiveHolds(dialog, bound), NOW)).toBe('agent-blocked')
+  }
+  for (const liveComposer of [false, undefined]) {
+    const blocked = idle({ agentState: 'blocked', liveComposer })
+    expect(switchHold(waiveHolds(blocked, bound), NOW)).toBe('agent-blocked')
+  }
 })
 
 describe('requestSwitch', () => {

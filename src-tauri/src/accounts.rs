@@ -284,7 +284,30 @@ fn save_at_with(
     Ok(account)
 }
 
-fn same_dir(a: &str, b: &str) -> bool {
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListedAccount {
+    #[serde(flatten)]
+    profile: AgentAccount,
+    aliases_default: bool,
+}
+
+pub fn aliases_default(profile: &AgentAccount) -> bool {
+    crate::sessions::share::default_base(&profile.agent_id)
+        .is_none_or(|dir| same_dir(&profile.config_dir, &dir.to_string_lossy()))
+}
+
+pub fn listed(app: &AppHandle) -> Result<Vec<ListedAccount>, String> {
+    Ok(list(app)?
+        .into_iter()
+        .map(|profile| ListedAccount {
+            aliases_default: aliases_default(&profile),
+            profile,
+        })
+        .collect())
+}
+
+pub(crate) fn same_dir(a: &str, b: &str) -> bool {
     if let (Ok(a), Ok(b)) = (fs::canonicalize(a), fs::canonicalize(b)) {
         return a == b;
     }
@@ -309,10 +332,13 @@ pub(crate) fn read_unlocked(app: &AppHandle) -> Result<Vec<AgentAccount>, String
     read(&store_path(app)?)
 }
 
-pub fn delete_at(path: &Path, id: &str) -> Result<(), String> {
+pub fn delete_at(path: &Path, id: &str, pools_locked: bool) -> Result<(), String> {
     let mut accounts = read(path)?;
     accounts.retain(|a| a.id != id);
     write(path, &accounts)?;
+    if pools_locked {
+        return Ok(());
+    }
     // The profile is gone either way; a pool file we cannot clean keeps a
     // dangling member, which pool selection skips (it matches no profile).
     let now = std::time::SystemTime::now()
@@ -327,9 +353,9 @@ pub fn delete_at(path: &Path, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn delete(app: &AppHandle, id: &str) -> Result<(), String> {
+pub fn delete(app: &AppHandle, id: &str, pools_locked: bool) -> Result<(), String> {
     let _lock = STORE_LOCK.lock().map_err(|e| e.to_string())?;
-    delete_at(&store_path(app)?, id)
+    delete_at(&store_path(app)?, id, pools_locked)
 }
 
 pub fn resolve(app: &AppHandle, id: &str, agent_id: Option<&str>) -> Result<AgentAccount, String> {
@@ -510,7 +536,7 @@ mod tests {
         .unwrap();
         assert_eq!(read(&path).unwrap()[0].name, "Work");
         assert!(!fs::read_to_string(&path).unwrap().contains("credentials"));
-        delete_at(&path, &account.id).unwrap();
+        delete_at(&path, &account.id, false).unwrap();
         assert!(read(&path).unwrap().is_empty());
         assert!(Path::new(&account.config_dir).join("auth.json").is_file());
     }

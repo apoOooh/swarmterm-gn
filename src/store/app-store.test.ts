@@ -784,6 +784,7 @@ describe('setPaneAgent', () => {
 })
 
 describe('setPanePool (SWA-116)', () => {
+  beforeEach(() => useAccountPoolStore.setState({ loaded: true, error: null }))
   const B = '22222222-2222-4222-8222-222222222222'
   const pool = (members: (string | null)[]) => ({ id: 'p1', name: 'Work', provider: 'claude-code' as const, members, threshold: 90, whenExhausted: 'resume' as const })
   beforeEach(() => useAgentAccountsStore.setState({ accounts: [{ id: B, agentId: 'claude-code', name: 'B', configDir: 'C:/b' }] }))
@@ -805,12 +806,40 @@ describe('setPanePool (SWA-116)', () => {
     expect(leaf()).toMatchObject({ poolId: 'p1', accountId: undefined })
   })
 
+  it('rejects a changed Remote destination before joining the pool', () => {
+    useAccountPoolStore.setState({ pools: [pool([B])] })
+    const { store, leafId, leaf } = claudePane()
+    expect(store.getState().setPanePool(leafId, 'p1', 'other')).toEqual({ joined: false })
+    expect(leaf()?.poolId).toBeUndefined()
+    expect(store.getState().setPanePool(leafId, 'p1', B)).toEqual({ joined: true, switchTo: { accountId: B } })
+  })
+
   it('names the start account when the current one is outside the pool', () => {
     useAccountPoolStore.setState({ pools: [pool([B])] })
     const { store, leafId, leaf } = claudePane()
     expect(store.getState().setPanePool(leafId, 'p1')).toEqual({ joined: true, switchTo: { accountId: B } })
     // The account itself only changes through the queued switch.
     expect(leaf()).toMatchObject({ poolId: 'p1', accountId: undefined })
+  })
+
+  it('does not send an existing conversation to a blocked fallback account', () => {
+    useAccountPoolStore.setState({ pools: [pool([B])], blocks: { [B]: Date.now() + 60_000 } })
+    try {
+      const { store, leafId, leaf } = claudePane()
+      expect(store.getState().setPanePool(leafId, 'p1')).toEqual({ joined: false })
+      expect(leaf()?.poolId).toBeUndefined()
+    } finally { useAccountPoolStore.setState({ blocks: {} }) }
+  })
+
+  it('leaving a pool drops its provisional join too', () => {
+    useAccountPoolStore.setState({ pools: [pool([B])] })
+    const { store, leafId, leaf } = claudePane()
+    const terminalId = leaf()!.terminalId
+    store.getState().setPanePool(leafId, 'p1')
+    usePendingSwitchStore.getState().queue({ terminalId, leafId, agentId: 'claude-code', sessionId: 's',
+      generation: 1, from: undefined, to: B, source: 'user', joinPoolId: 'p1', queuedAt: 0 }, 'draft')
+    store.getState().setPanePool(leafId, undefined)
+    expect(usePendingSwitchStore.getState().byId[terminalId]).toBeUndefined()
   })
 
   it('reaches a pane in any of n workspaces, whichever one is active', () => {

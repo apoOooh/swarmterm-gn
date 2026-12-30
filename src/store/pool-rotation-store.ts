@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { usePendingSwitchStore } from './pending-switch-store'
 import { canTransition, initialRotation, resetRotation, type MemberId, type PoolRotation, type RotationPhase } from '@/lib/pool-rotation'
 
 /**
@@ -12,7 +13,7 @@ import { canTransition, initialRotation, resetRotation, type MemberId, type Pool
  */
 export interface RotationHandlers {
   /** Skip the wrap-up and threshold wait; never interrupts a working turn. */
-  switchNow?: (terminalId: string) => void
+  switchNow?: (terminalId: string, expected?: MemberId) => void
   /** End a reset wait without resuming. */
   cancelWait?: (terminalId: string) => void
   /** SWA-119: a `preparing` cycle was ended by pause; the wrap-up runtime
@@ -34,7 +35,7 @@ export interface PoolRotationStore {
   /** Pane closed or left its pool. */
   drop: (terminalId: string) => void
   setHandlers: (h: RotationHandlers) => void
-  switchNow: (terminalId: string) => void
+  switchNow: (terminalId: string, expected?: MemberId) => void
   /** Skips the cycle's target, or `next` (the member the menu showed, SWA-116)
    *  when none is chosen yet. Never the pane's current account. */
   skipTarget: (terminalId: string, next?: MemberId) => void
@@ -76,16 +77,17 @@ export const usePoolRotationStore = create<PoolRotationStore>((set, get) => ({
       return { byId: rest }
     }),
   setHandlers: (h) => set((s) => ({ handlers: { ...s.handlers, ...h } })),
-  switchNow: (terminalId) => get().handlers.switchNow?.(terminalId),
+  switchNow: (...args) => get().handlers.switchNow?.(...args),
   skipTarget: (terminalId, next) => {
     const cur = get().byId[terminalId]
     const member = cur?.target !== undefined ? cur.target : next
     if (cur === undefined || member === undefined || cur.skipped.includes(member)) return
-    get().patch(terminalId, { skipped: [...cur.skipped, member], target: undefined })
+    get().patch(terminalId, { skipped: [...cur.skipped, member], target: undefined, confirmedTarget: undefined })
   },
   // Pausing while the wrap-up notice is armed or out ends that cycle: a
   // paused pane must not be moved, so the notice would only make the agent
-  // write handoffs for nothing. Later phases already moved and finish.
+  // write handoffs for nothing. Keep an uncommitted move suspended and
+  // revoke any in-flight copy. An applied move still needs to finish.
   // SWA-119: the cycle's notice is forgotten (`lastNoticeCycle`), or a
   // resume in the same window would never notify or rotate again, and the
   // armed slot goes at once (`handlers.paused`) rather than up to one tick
@@ -93,6 +95,10 @@ export const usePoolRotationStore = create<PoolRotationStore>((set, get) => ({
   setPaused: (terminalId, paused) => {
     get().patch(terminalId, { paused })
     const cur = get().byId[terminalId]
+    if (paused && cur?.phase === 'waiting-idle') {
+      const pending = usePendingSwitchStore.getState()
+      if (pending.byId[terminalId]?.source === 'pool') pending.drop(terminalId)
+    }
     if (!paused || cur?.phase !== 'preparing') return
     get().reset(terminalId)
     // Only this cycle's own notice: a hard-limit or Switch-now cycle never

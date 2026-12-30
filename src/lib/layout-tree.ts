@@ -46,6 +46,9 @@ export interface LeafNode {
   resumeSessionId?: string
   /** Observed CLI session metadata; changing this must never respawn the PTY. */
   sessionId?: string
+  /** A surviving process may have changed conversations while detached.
+   * Never treat it as an empty pane until its own hook reports a session. */
+  unverifiedSession?: true
   /** Launch mode id from the agent's template (templates.ts launchModes).
    *  Absent means the template's default mode. Cleared on agent switch. */
   launchMode?: string
@@ -105,6 +108,7 @@ export function updateLeaf(
       | 'initialPrompt'
       | 'resumeSessionId'
       | 'sessionId'
+      | 'unverifiedSession'
       | 'launchMode'
       | 'continueSession'
       | 'name'

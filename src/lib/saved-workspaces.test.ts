@@ -112,10 +112,20 @@ describe('saved workspace snapshots', () => {
     expect(a.resumeSessionId).toBeUndefined()
     expect(b.terminalId).toMatch(/^new-/)
   })
-  it('keeps the session of a reattached pane whose agent did not change', () => {
+  it('keeps a reattached session after the owner and session are verified', () => {
     const restored = fromSaved(saved(), () => crypto.randomUUID(), leaf =>
-      leaf.terminalId === 'ta' ? { terminalId: 'ta', agentId: 'codex', cwd: 'C:/project' } : undefined)
+      leaf.terminalId === 'ta' ? { terminalId: 'ta', agentId: 'codex', accountId: null, cwd: 'C:/project', sessionId: session, verifiedSession: true } : undefined)
     expect(collectLeaves(restored.layout)[0]).toMatchObject({ terminalId: 'ta', sessionId: session, resumeSessionId: session })
+  })
+  it.each([undefined, session])('never infers an unpooled live conversation from launch metadata %s', sessionId => {
+    const restored = fromSaved(saved(), () => crypto.randomUUID(), leaf =>
+      leaf.terminalId === 'ta' ? { terminalId: 'ta', agentId: 'codex', accountId: null, cwd: 'C:/project', sessionId } : undefined)
+    const [leaf] = collectLeaves(restored.layout)
+    expect(leaf.unverifiedSession).toBe(true)
+    expect(leaf.sessionId).toBeUndefined()
+    expect(leaf.resumeSessionId).toBeUndefined()
+    const snapshot = toSaved(restored, 'default', 1)!
+    expect(JSON.stringify(snapshot)).not.toContain('unverifiedSession')
   })
   it('keeps an explicitly selected resume session, but rejects shell injection', () => {
     const single = { ...workspace, layout: { type: 'leaf' as const, id: 'a', terminalId: 'ta', agentId: 'claude-code', resumeSessionId: session } }
@@ -147,6 +157,41 @@ describe('saved workspace storage', () => {
     expect(list[0].name).toBe('Renamed')
     expect(list.filter(w => w.id === 'saved-10')).toHaveLength(1)
   })
+})
+
+it('only restores a pool on a surviving generation when its session was independently verified', () => {
+  const layout: SavedLeaf = {
+    type: 'leaf', agentId: 'claude-code', shellId: 'default', cwd: 'C:/project',
+    accountId: 'a', poolId: 'pool', sessionId: session
+  }
+  const restore = (verifiedSession: boolean, sessionId?: string) => collectLeaves(
+    fromSaved({ ...saved(), layout }, () => crypto.randomUUID(), () => ({
+      terminalId: 'ta', agentId: layout.agentId, accountId: 'a', cwd: layout.cwd, verifiedSession, sessionId
+    })).layout
+  )[0]
+  for (const leaf of [restore(false), restore(false, session), restore(true)]) {
+    expect(leaf.accountId).toBe('a')
+    expect(leaf.unverifiedSession).toBe(true)
+    expect(leaf.poolId).toBeUndefined()
+    expect(leaf.sessionId).toBeUndefined()
+  }
+  expect(restore(true, session)).toMatchObject({ poolId: 'pool', sessionId: session, accountId: 'a' })
+})
+
+it.each([
+  { accountId: 'b' }, { accountId: null }, { accountId: undefined },
+  { accountId: 'a', cwd: 'C:/moved' }, { accountId: 'a', sessionId: 'other' }
+])('never attaches stale pool state to a surviving process with mismatched ownership %j', change => {
+  const savedPane: SavedLeaf = {
+    type: 'leaf', agentId: 'claude-code', shellId: 'default', cwd: 'C:/project',
+    accountId: 'a', poolId: 'pool', sessionId: session, launchMode: 'safe'
+  }
+  const restored = fromSaved({ ...saved(), layout: savedPane }, () => crypto.randomUUID(), () => ({
+    terminalId: 'ta', agentId: 'claude-code', cwd: 'C:/project', ...change
+  }))
+  const [leaf] = collectLeaves(restored.layout)
+  expect(leaf.accountId).toBe(change.accountId ?? undefined)
+  expect([leaf.resumeSessionId, leaf.sessionId, leaf.poolId, leaf.launchMode]).toEqual(Array(4).fill(undefined))
 })
 
 it('retains a session together with its profile across storage and restore while legacy entries use defaults', () => {

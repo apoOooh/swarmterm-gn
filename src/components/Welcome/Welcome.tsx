@@ -40,7 +40,7 @@ import {
 import { LayoutPreview } from './LayoutPreview'
 import { RecentsDialog } from './RecentsDialog'
 import { SessionRow } from './SessionRow'
-import { carryResumePanes, retargetResumePanes, type SessionTargets } from '@/lib/session-transfer'
+import { bindResumeTransfers, carryResumePanes, retargetResumePanes, type SessionTargets } from '@/lib/session-transfer'
 import { transferAgentSession } from '@/tauri/sessions'
 import { useNotificationCenterStore } from '@/store/notification-center-store'
 import { SessionsDialog } from './SessionsDialog'
@@ -310,6 +310,39 @@ export function Welcome(): ReactElement {
     setIsSubmitting(true)
     setSubmitError(null)
     try {
+      // An explicit choice must survive the credential refresh and worktree
+      // provisioning. Never silently launch on Default if the choice vanished.
+      const chosen = agentIds.flatMap(agent => agent && accountSelections[agent] ? [accountSelections[agent]] : [])
+      const poolIds = [...new Set(chosen.flatMap(s => s.mode === 'pool' ? [s.poolId] : []))]
+      let bindings: Awaited<ReturnType<typeof bindResumeTransfers>>
+      try {
+        bindings = await bindResumeTransfers(resumePanes, useAgentAccountsStore.getState)
+      } catch {
+        setSubmitError('A session login changed or could not be verified. Check your account choices.')
+        return
+      }
+      const explicit = bindings.size > 0 || poolIds.length > 0 || chosen.some(s => s.mode === 'fixed' && s.accountId)
+      const snapshot = () => JSON.stringify(poolIds.map(id => useAccountPoolStore.getState().pools.find(p => p.id === id)))
+      const original = snapshot()
+      const valid = () => {
+        if (!explicit) return true
+        const current = useAgentAccountsStore.getState()
+        if (!current.error && [...bindings.values()].every(g => g.canCommit()) && original === snapshot() && poolIds.every(id => pickPoolStart(id)) &&
+          chosen.every(s => s.mode !== 'fixed' || !s.accountId || current.accounts.some(a =>
+            a.id === s.accountId && accounts.some(old => old.id === a.id && old.configDir === a.configDir)))) return true
+        setSubmitError('A selected account or pool changed or is unavailable. Check your choices before creating the workspace.')
+        return false
+      }
+      if (explicit) {
+        await Promise.all([useAgentAccountsStore.getState().refresh(), poolIds.length ? useAccountPoolStore.getState().refresh() : undefined])
+        try {
+          await Promise.all(poolIds.map(id => useAccountPoolStore.getState().refreshPoolStatuses(id, true)))
+        } catch {
+          setSubmitError('Could not verify the selected pool logins. Check Settings > Accounts and try again.')
+          return
+        }
+        if (!valid()) return
+      }
       addRecentFolder(trimmedFolder)
 
       // SWA-94: never for a subfolder of a larger repo — the worktree would be
@@ -336,14 +369,12 @@ export function Welcome(): ReactElement {
         )
       }
 
+      if (!valid()) return
       // Copy each session into its chosen subscription before the pane
       // resumes it there. A failed copy keeps that pane on its original
       // subscription (the conversation is never dropped) and says so.
-      const { panes: panesToResume, failed } = await carryResumePanes(resumePanes, transferAgentSession)
-      // Login state is read on demand; check the chosen pool's members so a
-      // logged-out one is not picked as "unknown" ahead of a connected one.
-      const chosenPools = Object.values(accountSelections).flatMap(s => s.mode === 'pool' ? [s.poolId] : [])
-      await Promise.all(chosenPools.map(id => useAccountPoolStore.getState().refreshPoolStatuses(id)))
+      const { panes: panesToResume, failed } = await carryResumePanes(resumePanes, transferAgentSession, bindings)
+      if (!valid()) return
       // Welcome closes once the workspace exists, so report in the bell.
       if (failed.length > 0) {
         useNotificationCenterStore.getState().add({ kind: 'backend', terminalId: '', title: `Some sessions stayed on their original subscription: ${failed.join('; ')}`, detail: '', at: Date.now() })

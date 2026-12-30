@@ -31,6 +31,21 @@ const OPTS = { cols: 80, rows: 24, cwd: '/tmp' }
 const b = (s: string): Uint8Array => new TextEncoder().encode(s)
 
 describe('TerminalSession', () => {
+  it('pins the real owner through remount and the outgoing side of a respawn', async () => {
+    const deps = makeDeps()
+    const session = new TerminalSession('t', { write: vi.fn() }, deps)
+    const next = { ...OPTS, agentId: 'codex', accountId: 'b' }
+    session.start({ ...OPTS, agentId: 'claude-code' })
+    await Promise.resolve()
+    session.start(next)
+    expect(session.getSpawnOwner()).toEqual({ agentId: 'claude-code', accountId: undefined })
+    session.respawn(next)
+    expect(session.getSpawnOwner()).toEqual({ agentId: 'claude-code', accountId: undefined })
+    deps.emit({ type: 'exit', payload: { exitCode: 0 } })
+    await Promise.resolve()
+    expect(session.getSpawnOwner()).toEqual({ agentId: 'codex', accountId: 'b' })
+  })
+
   it('releases a generation whose create resolves after dispose, never a stale one', async () => {
     const deps = makeDeps()
     let complete!: (r: CreateTerminalResult) => void

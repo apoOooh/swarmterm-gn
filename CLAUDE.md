@@ -552,12 +552,14 @@ touched `src-tauri/` — `cargo test`. Don't assert success without the output.
   menu goes through `requestAccountSwitch` (`TerminalPane/account-switch-runtime.ts`):
   queued in `pending-switch-store` (memory only), run by the scheduler in
   `App.tsx` every `HOLD_RECHECK_MS` and on agent-state changes, through ONE
-  path (`lib/account-switch-runner.ts`: gate → `transferAgentSession` →
-  gate again → `setPaneAccount`, which reaches any workspace). Ready =
+  path (`lib/account-switch-runner.ts`). Check readiness before staging, on the
+  one-shot native publication request (`transfer_approval.rs`) and before
+  `setPaneAccount`. Native code revalidates the profile identities, pool,
+  block and login before publishing. Ready =
   `switchHold` null: not working/blocked, no running subagent (a pool
   switch with a hard-limit/blocked trigger off a still-blocked account:
-  subagents count as zero, and after `LIMITED_HOLD_MAX_MS` agent state and
-  a stale dirty flag are waived; draft, typing and hidden still hold,
+  subagents count as zero. After `LIMITED_HOLD_MAX_MS` stale state can be
+  waived only with a live empty composer. Dialogs, drafts, typing and hidden panes hold,
   `waiveHolds`; trail in `diagnostics/pool-rotation.log`)
   (`SubagentStart`/`SubagentStop` hooks → `agent:subagent`, count per pty
   generation, NOT reset by the main Stop because background subagents
@@ -580,22 +582,23 @@ touched `src-tauri/` — `cargo test`. Don't assert success without the output.
   belongs to another account" dialog (account recorded in the transcript)
   is answered "Copy to … and continue", then the cross-organization share
   confirmation "Continue" (user decision), once each by `lib/account-ownership-answer.ts`
-  — pinned generation + spawn id, exact dialog only (it may come only with the first message), stops on a key
-  pressed while it is open, with the first turn that ends without it, and on a
-  different session id before the first answer (only the carried session's dialog),
-  off with "ask"; never rewrite the transcript's account record instead. SWA-111 (account pool) must
+  after verifying the destination login and organization, session, generation,
+  spawn, input revision and exact live dialog before each key. Stop on user
+  input or a changed session. Leave unverifiable consent to the user. Off with
+  "ask". Never rewrite the transcript's account record. SWA-111 (account pool) must
   reuse this path (`source: 'pool'`), not build a second one.
 - **Account pool reset wait (SWA-115).** `TerminalPane/pool-wait-runtime.ts`
   owns the rotation phase `waiting-reset` (rules pure in `lib/pool-wait.ts`).
   `resumeAt` = earliest member reset + 60 s grace (none known = re-check every
   30 min); due is wall clock vs `resumeAt` on a 30 s tick plus
-  visibility/focus — never one long timer (sleep). Persisted by SESSION id in
-  `swarmterm.poolWaits` (`lib/pool-wait-storage.ts`, 8 days, deleted whenever
-  the pane leaves the phase) and re-adopted at start (`adoptWaits`; an
+  visibility/focus — never one long timer (sleep). Persisted by saved workspace, stable pane owner and session id in
+  `swarmterm.poolWaits` (`lib/pool-wait-storage.ts`, 8 days, legacy entries need a
+  unique match) and re-adopted at start (`adoptWaits`; an
   adopted pane acts only after its `agent:session` and idle, or 2 min idle
   for a reattached one). Due: a free other member → `waiting-idle` + `target`
   (SWA-114 switches); own account free → ONE fixed continue prompt via
-  `deliverHandoffBrief` (entry deleted first, so a restart cannot repeat it);
+  `deliverHandoffBrief` (keep the entry while held, remove immediately
+  before the first paste attempt so a restart cannot repeat it);
   the pane worked since `waitingSince` (Claude's own auto-continue) → no
   prompt; `whenExhausted: 'notify'` → notify only.
 - **Account pool switch (SWA-114).** `TerminalPane/pool-rotation-runtime.ts`

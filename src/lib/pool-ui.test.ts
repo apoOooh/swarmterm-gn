@@ -19,12 +19,13 @@ describe('phase texts', () => {
   it('adds the weekday for a reset on another day', () => {
     expect(resumeTime(new Date(2026, 11, 14, 9, 0).getTime(), NOW)).toBe('Mon 09:00')
   })
-  it('gives tones and shows Paused only between cycles', () => {
+  it('shows Paused until a move has committed and distinguishes notify-only waits', () => {
     expect(phaseChip(undefined, NOW)).toBeUndefined()
     expect(phaseChip(rot(), NOW)).toBeUndefined()
     expect(phaseChip(rot({ paused: true }), NOW)?.label).toBe('Paused')
     expect(phaseChip(rot({ phase: 'preparing' }), NOW)?.tone).toBe('amber')
-    expect(phaseChip(rot({ phase: 'waiting-idle', paused: true }), NOW)).toMatchObject({ label: 'Waiting for idle', tone: 'amber' })
+    expect(phaseChip(rot({ phase: 'waiting-idle', paused: true }), NOW)).toMatchObject({ label: 'Paused', tone: 'muted' })
+    expect(phaseChip(rot({ phase: 'waiting-reset', waitMode: 'notify', resumeAt: NOW }), NOW)?.label).toMatch(/^Notify /)
     expect(phaseChip(rot({ phase: 'switching' }), NOW)?.tone).toBe('primary')
     expect(phaseChip(rot({ phase: 'waiting-reset', waitMode: 'notify' }), NOW)).toMatchObject({ tone: 'muted' })
   })
@@ -37,9 +38,9 @@ describe('phase texts', () => {
   it('counts down to the limited bound for agent-state holds only', () => {
     const w = rot({ phase: 'waiting-idle' })
     const chip = phaseChip(w, NOW, { hold: 'agent-working', subagents: 0, forcedAt: NOW + 11 * 60_000 + 1 })
-    expect(chip?.label).toBe('Waiting: agent working · forced in 12 min')
-    expect(chip?.title).toContain('cannot run another turn')
-    expect(phaseChip(w, NOW, { hold: 'agent-blocked', subagents: 0, forcedAt: NOW - 1 })?.label).toBe('Waiting: agent waits for you · forced now')
+    expect(chip?.label).toBe('Waiting: agent working · recheck in 12 min')
+    expect(chip?.title).toContain('empty message field')
+    expect(phaseChip(w, NOW, { hold: 'agent-blocked', subagents: 0, forcedAt: NOW - 1 })?.label).toBe('Waiting: agent waits for you · recheck now')
     expect(phaseChip(w, NOW, { hold: 'draft', subagents: 0, forcedAt: NOW + 60_000 })?.label).toBe('Waiting: draft in input')
     expect(phaseChip(w, NOW, { hold: 'agent-working', subagents: 0 })?.label).toBe('Waiting: agent working')
     expect(phaseChip(w, NOW, { hold: 'hidden', subagents: 0 })?.label).toBe('Waiting: pane hidden')

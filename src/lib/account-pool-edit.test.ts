@@ -12,6 +12,12 @@ const accounts = [
   { id: B, agentId: 'claude-code' },
   { id: CODEX, agentId: 'codex' }
 ]
+it('does not offer a named alias of the default profile for rotation', () => {
+  const aliases = [{ ...accounts[0], aliasesDefault: true }]
+  expect(eligibleMembers([], aliases)).toEqual([null])
+  expect(validateDraft(draft(), aliases)).toMatch(/default account folder/)
+})
+
 const draft = (patch: Partial<PoolDraft> = {}): PoolDraft => ({ ...newPoolDraft(), name: 'Work', members: [null, A], ...patch })
 
 describe('eligibleMembers', () => {

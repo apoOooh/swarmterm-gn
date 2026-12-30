@@ -52,6 +52,13 @@ pub fn parse_connected(body: &[u8]) -> Option<bool> {
 pub fn status_addr(mcp_url: &str) -> Option<(String, String)> {
     let u = url::Url::parse(mcp_url).ok()?;
     let host = u.host_str()?.to_owned();
+    if u.scheme() != "http"
+        || !matches!(host.as_str(), "127.0.0.1" | "[::1]")
+        || !u.username().is_empty()
+        || u.password().is_some()
+    {
+        return None;
+    }
     let port = u.port()?;
     Some((host.clone(), format!("{host}:{port}")))
 }
@@ -219,6 +226,14 @@ mod tests {
         // is a malformed env var, not a default-port case worth guessing at.
         assert!(status_addr("http://127.0.0.1/mcp").is_none());
         assert!(status_addr("not a url").is_none());
+        for url in [
+            "https://127.0.0.1:1234/mcp",
+            "http://example.org:1234/mcp",
+            "http://u@127.0.0.1:1234/mcp",
+        ] {
+            assert!(status_addr(url).is_none());
+        }
+        assert!(status_addr("http://[::1]:1234/mcp").is_some());
         assert!(status_addr("").is_none());
     }
 
@@ -243,7 +258,7 @@ mod tests {
         let req = build_status_request("127.0.0.1:52431", "tok", Some(42.14), &Default::default());
         let limits = crate::mcp::rate_limits::RateLimits {
             five_hour: Some(crate::mcp::rate_limits::Window {
-                pct: 42,
+                pct: 42.0,
                 resets_at: Some(9),
             }),
             seven_day: None,

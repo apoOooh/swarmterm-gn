@@ -40,7 +40,7 @@ export function membersToPoll(
   return [...members].filter(member => {
     if (!running.has(member)) return true
     const at = sampleAt(member)
-    return at === undefined || nowMs - at > STALE_SAMPLE_MS
+    return at === undefined || !Number.isFinite(at) || at > nowMs || nowMs - at > STALE_SAMPLE_MS
   })
 }
 

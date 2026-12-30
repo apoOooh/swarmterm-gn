@@ -9,7 +9,8 @@ import { random, valid } from './channel'
 import { fail, supported, WORKSPACE_ACCOUNT, type LaunchAgent } from './protocol'
 
 const agents = ['codex', 'claude-code'] as const
-const MAX_PROFILES = 32
+// Mirrors the native account store bound. A smaller catalog can hide the winning pool member.
+const MAX_PROFILES = 128
 type Split = { source: LeafNode; selections?: Record<string, AccountSelection> }
 type Choice = {
   agentId: LaunchAgent['agent']
@@ -94,6 +95,7 @@ function workspaceChoice(agentId: LaunchAgent['agent'], { source, selections }: 
 /** A new pane in this pool, on the account the desktop would start it on. */
 export function resolvePool(agent: string | undefined, poolId: string): Choice {
   if (agent !== 'claude-code' || useAgentAvailabilityStore.getState().availability[agent] === false) fail()
+  if (useAgentAccountsStore.getState().error !== null) fail()
   const start = pickPoolStart(poolId) ?? fail()
   return {
     agentId: agent, inherited: 'picked', revision,
@@ -129,6 +131,7 @@ export async function inspectLaunch(cwd: string, choice: Choice) {
     useAgentAvailabilityStore.getState().refresh(),
     profile?.poolId ? useAccountPoolStore.getState().refresh() : undefined,
   ]).catch(fail)
+  if (profile?.poolId) await useAccountPoolStore.getState().refreshPoolStatuses(profile.poolId, true).catch(fail)
   const pane = inspection.panes[0]
   if (!inspection.rootAvailable || !pane?.directoryAvailable || pane.accountAvailable !== true) fail()
 }

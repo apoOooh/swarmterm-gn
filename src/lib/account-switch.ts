@@ -22,7 +22,22 @@ export type SwitchSource = 'user' | 'pool'
 
 export type TransferProfiles = { from: string | null; to: string | null }
 
+export interface SwitchBinding {
+  profiles?: TransferProfiles
+  expectedPool?: import('@/tauri/accounts').AccountPool
+  fromIdentity?: string
+  toIdentity?: string
+}
+
+export interface TransferGuard {
+  poolId?: string
+  joining: boolean
+  binding?: SwitchBinding
+  canCommit: () => boolean
+}
+
 export interface PendingSwitch {
+  binding?: SwitchBinding
   terminalId: string
   leafId: string
   agentId: string
@@ -36,6 +51,13 @@ export interface PendingSwitch {
   /** A remote pick remains bound to its controller and profile catalog. */
   remote?: { authorized: () => boolean; profiles: TransferProfiles; allowHold?: 'subagents' | 'draft' }
   source: SwitchSource
+  /** A provisional pool join must be abandoned on leave, cancellation or failure. */
+  joinPoolId?: string
+  /** Pool at the time the automatic move was queued, never a later binding. */
+  poolId?: string
+  /** Expected session folder and live process when the request was queued. */
+  cwd?: string
+  spawnId?: string
   /** SWA-111: sent once the resumed session is up. */
   continuePrompt?: string
   queuedAt: number
@@ -43,7 +65,7 @@ export interface PendingSwitch {
    *  SubagentStop must not hold the switch for 30 min, and a hint Claude
    *  draws in the box without DIM reads as a draft that never goes away.
    *  Never waives a turn or a question. */
-  force?: boolean
+  force?: { hold: 'subagents' | 'draft' | 'typing'; valid: () => boolean }
 }
 
 /** Why a switch cannot run yet. `settling` = idle, but too fresh to trust.
@@ -71,6 +93,10 @@ export interface SwitchSnapshot {
   subagents: number
   /** The pane's TerminalPane is mounted, so an account change respawns it. */
   mounted: boolean
+  /** Affirmative live evidence when considering a stale detector state. */
+  liveComposer?: boolean
+  /** An active question or menu always wins over a stale idle signal. */
+  dialog?: boolean
 }
 
 /**
@@ -86,7 +112,7 @@ export const LIMITED_HOLD_MAX_MS = 15 * 60_000
 /** How a queued switch relaxes the raw snapshot before `switchHold`. */
 export interface HoldWaiver {
   /** "Switch now" (`PendingSwitch.force`). */
-  force: boolean
+  force?: 'subagents' | 'draft' | 'typing'
   /** Pool switch whose trigger is hard-limit/blocked and whose source
    *  account has a live block (`isLimitedSwitch`). */
   limited: boolean
@@ -98,15 +124,18 @@ export interface HoldWaiver {
  * The snapshot the gate judges. "Switch now" waives subagents, draft and
  * typing, never a turn or a question. A limited account's subagents died
  * with the limit (their SubagentStop may never come), so they count as
- * zero; past `LIMITED_HOLD_MAX_MS` the stale signals are waived (a working
- * or blocked agent state, a dirty flag without recent keys), while a draft,
- * active typing and a hidden pane keep holding.
+ * zero. Past `LIMITED_HOLD_MAX_MS` a proven empty composer can correct a
+ * stale detector. An open dialog, draft, typing and a hidden pane still hold.
  */
 export function waiveHolds(s: SwitchSnapshot, w: HoldWaiver): SwitchSnapshot {
   let out = s
-  if (w.force) out = { ...out, subagents: 0, draft: false, dirty: false, lastKeyAt: undefined }
+  if (w.force === 'subagents') out = { ...out, subagents: 0 }
+  // Discarding the visible draft also discards its associated typing marker.
+  // A stale typing marker alone cannot authorize losing a new visible draft.
+  if (w.force === 'draft') out = { ...out, draft: false, dirty: false, lastKeyAt: undefined }
+  if (w.force === 'typing') out = { ...out, dirty: false, lastKeyAt: undefined }
   if (w.limited) out = { ...out, subagents: 0 }
-  if (w.limited && w.waitedMs >= LIMITED_HOLD_MAX_MS) {
+  if (w.limited && w.waitedMs >= LIMITED_HOLD_MAX_MS && s.liveComposer && !s.dialog) {
     out = { ...out, dirty: false }
     if (out.agentState !== undefined) out = { ...out, agentState: 'idle', agentSinceMs: 0 }
   }
@@ -119,6 +148,7 @@ export function switchHold(s: SwitchSnapshot, now: number): SwitchHold | null {
 }
 
 function agentHold(s: SwitchSnapshot, now: number): SwitchHold | null {
+  if (s.dialog) return 'agent-blocked'
   const hold = deliveryHoldReason(s, now)
   if (hold === 'agent-blocked' || hold === 'agent-working') return hold
   // Before draft/typing: subagents keep running whatever the user does.
@@ -160,6 +190,8 @@ export function requestSwitch(input: {
 }
 
 export interface PaneFacts {
+  cwd?: string
+  spawnId?: string
   agentId: string
   sessionId: string | undefined
   accountId: string | undefined
@@ -180,6 +212,8 @@ export function invalidates(p: PendingSwitch, pane: PaneFacts | undefined): Drop
   if (pane.accountId !== p.from) return 'account-changed'
   if (pane.sessionId !== p.sessionId) return 'session-changed'
   if (pane.generation !== p.generation) return 'restarted'
+  if (p.spawnId !== undefined && pane.spawnId !== p.spawnId) return 'restarted'
+  if (p.cwd !== undefined && pane.cwd !== p.cwd) return 'restarted'
   return null
 }
 

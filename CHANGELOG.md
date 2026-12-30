@@ -2,7 +2,11 @@
 
 ## [Unreleased]
 
-- Updated the D-Bus dependency zbus to 5.19.2 for RUSTSEC-2026-0724 and RUSTSEC-2026-0740. The affected dependency is absent from the Windows build.
+- Hardened Claude Code account rotation and session transfers. Pending switches recheck the selected profile, pool and conversation. Pausing suspends queued moves. Unverified prompts and changed drafts require attention.
+- Reset waits now distinguish panes with copies of the same conversation. A restart preserves whether work already continued. A failed transfer on Windows rolls back newly copied companion files when they can still be safely identified.
+- Corrected account usage and reset tracking. Codex ignores imported usage and unrelated quota buckets. Remote shows all configured profiles and preserves the workspace account or pool choice. Stale pool edits are rejected, and locked installations leave the pool file alone.
+
+- Updated zbus to 5.19.2 and zvariant to 5.15.2 for RUSTSEC-2026-0724, RUSTSEC-2026-0740 and RUSTSEC-2026-0741. These D-Bus dependencies are absent from the Windows build.
 
 - After standby, the installed Remote app can sign back in through Rudelbruder and return to the same view after a confirmed idle timeout. Drafts and explicit sign-outs stay protected. Settings now explains how phone links open.
 

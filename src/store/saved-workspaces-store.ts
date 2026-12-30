@@ -4,7 +4,7 @@ import { flushBoot, syncBoot } from '@/remote/boot-snapshot'
 import { create } from 'zustand'
 import {
   captureSession, desktopStartup, moveAutoOpen, pinIfNew, readPinNew, readSaved, readSession,
-  setAutoOpen, storePinNew, storeSaved, storeSession, upsertSaved,
+  setAutoOpen, storePinNew, storeSaved, storeSession, toSaved, upsertSaved,
   type SavedLeaf, type SavedWorkspace, type WorkspaceSession,
 } from '@/lib/saved-workspaces'
 import { startSavedWorkspaceSync } from '@/lib/saved-workspace-sync'
@@ -239,15 +239,31 @@ export const useSavedWorkspacesStore = create<SavedState>((set, get) => ({
       // Inspection can outlive a remote connection or race another session resume.
       if (canRestore && !canRestore()) return
       const claimed: string[] = []
+      let unverifiedPool = false
       useAppStore.getState().restoreWorkspace(result.saved, leaf => {
         const live = reattach(leaf)
         if (!live && leaf.terminalId && handoff?.required.has(leaf.terminalId)) {
           throw new Error('The original startup pane is unavailable.')
         }
         if (live) claimed.push(live.terminalId)
+        // The native takeover verified the exact generation and snapshot
+        // above. /clear and /resume can supersede the host's startup id.
+        if (live && handoff?.required.has(live.terminalId)) {
+          return { ...live, sessionId: leaf.sessionId, verifiedSession: true }
+        }
+        if (live && leaf.poolId) unverifiedPool = true
         return live
       })
       takeDetached(claimed)
+      if (claimed.length && !handoff) {
+        // Persist the host's actual owner, never the older saved binding.
+        const ws = useAppStore.getState().workspaces.find(w => w.savedId === id)
+        const snapshot = ws && toSaved(ws, useTerminalPrefStore.getState().shellId, Date.now(), true)
+        if (snapshot) result.saved.layout = snapshot.layout
+      }
+      if (unverifiedPool) result.warnings.push(
+        'A running session could not be verified. Automatic switching is off. To rejoin, choose a pool in the pane’s account menu.'
+      )
       // At startup the live sync batches these layouts, including their
       // newly assigned terminal ids. Avoid exporting the whole list per pane.
       if (!get().autostarting || !sync) get().save([{ ...result.saved, updatedAt: Date.now() }])

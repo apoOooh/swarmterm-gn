@@ -506,7 +506,11 @@ async function createSession(q: Request, active: () => boolean): Promise<Respons
         background: true, cwd: source.cwd, terminalCount: 1, agentIds: [agentId],
         ...(text !== undefined ? { name: text.trim() } : {}),
         ...(profile?.accountId ? { accountIds: [profile.accountId] } : {}),
-        ...(profile?.poolId ? { poolIds: [profile.poolId] } : {}),
+        ...(profile?.poolId ? { poolIds: [profile.poolId],
+          accountSelections: { [agentId]: { mode: 'pool' as const, poolId: profile.poolId } },
+        } : profile?.accountId ? {
+          accountSelections: { [agentId]: { mode: 'fixed' as const, accountId: profile.accountId } },
+        } : {}),
       })
     : app().splitPane(paneId!, place.direction, agentId, workspaceId, profile, place.leafId)
   if (!created) fail()

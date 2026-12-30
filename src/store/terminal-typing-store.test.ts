@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { useTerminalTypingStore } from './terminal-typing-store'
+import { automationInputRevision, useTerminalTypingStore } from './terminal-typing-store'
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -68,6 +68,24 @@ describe('noteInput', () => {
     const after = useTerminalTypingStore.getState()
     expect(after.dirty['t1']).toBe(true)
     expect(after.dirty['t2']).toBeUndefined()
+  })
+})
+
+describe('automationInputRevision', () => {
+  it('ignores a planned restart but observes input on either side, with or without a keydown', () => {
+    const s = useTerminalTypingStore.getState()
+    const rev = (keys = 0) => automationInputRevision('pane', keys)
+    const start = rev()
+    s.clearTyping('pane', 'respawn')
+    expect(rev()).toBe(start)
+    s.noteInput('pane', '\x1b[B')
+    expect(rev()).toBeGreaterThan(start)
+    const broadcast = rev()
+    s.clearTyping('pane', 'respawn')
+    expect(rev()).toBe(broadcast)
+    expect(rev(1)).toBeGreaterThan(broadcast)
+    s.noteInput('pane', '日本語')
+    expect(rev()).toBeGreaterThan(broadcast)
   })
 })
 

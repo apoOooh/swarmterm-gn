@@ -164,7 +164,7 @@ function AccountPicker({ trigger, close, options, view, busy, change, edit }: {
             : !pools.length && <p>A pool moves a chat to your next account when a usage limit is near.</p>}
           {pools.map(row => (
             <div className="pool-row" key={row.id}>
-              <button className="account-row" aria-current={row === pool} disabled={busy || row === pool}
+              <button className="account-row" aria-current={row === pool} disabled={busy || row === pool || row.partial}
                 onClick={() => change({ op: 'pool.join', pool: row.id, poolRevision: row.revision }, row.name + ' at ' + row.threshold + '%')}>
                 <span><bdi>{row.name}</bdi>{row === pool ? <small>Active pool</small> : <ChevronRight size={17} />}</span>
                 <span className="pool-members">{poolSummary(row, accounts)} · moves on at {row.threshold}%</span>

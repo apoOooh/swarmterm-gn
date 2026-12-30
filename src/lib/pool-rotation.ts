@@ -32,6 +32,8 @@ export interface PoolRotation {
   phaseAt: number
   /** Account the cycle started on. */
   fromAccount: MemberId
+  /** Pin a pending wait to the same login even if its folder is reused. */
+  fromIdentity?: string
   sessionId?: string
   spawnId?: string
   trigger?: RotationTrigger
@@ -47,6 +49,10 @@ export interface PoolRotation {
   handoffs?: 'written' | 'none' | 'not-needed'
   /** Next member chosen for this cycle. */
   target?: MemberId
+  /** A manually confirmed target must not silently change on a re-pick. */
+  confirmedTarget?: MemberId
+  /** Local profile identity observed before the transfer, if available. */
+  targetIdentity?: string
   /** pty generation before the switch; the resumed session must be newer. */
   fromGeneration?: number
   switchedAt?: number
@@ -56,9 +62,8 @@ export interface PoolRotation {
   /** After a failed switch: no new automatic attempt for this account until
    *  its window resets or the user picks. Survives `reset`. */
   suppressedFor?: MemberId
-  /** Set by "Cancel wait" only: the wait's `resumeAt`. Past it, with no
-   *  block live on the account, the suppression lifts even while the account
-   *  reads `unknown` (no usage samples). A failed switch leaves it unset.
+  /** After cancellation, notification or failure. Past it, with no live
+   *  block, suppression lifts even on an account with no usage samples.
    *  Survives `reset` like `suppressedFor`. */
   suppressedUntil?: number
   /** SWA-115: epoch ms the wait ends (earliest reset + grace). */
@@ -80,6 +85,11 @@ export interface PoolRotation {
   lastSwitchedAt?: number
   /** SWA-114: the resumed session reported in (phase `switching`). */
   resumedAt?: number
+  /** The source or resumed agent already took up work. This survives a
+   *  queued move falling back to a reset wait with a new start time. */
+  continued?: boolean
+  /** Newest observed work, so a delayed older limit cannot rearm it. */
+  continuedAt?: number
   /** SWA-114: the target was re-picked once after `target-unavailable`. */
   repicked?: boolean
   /** SWA-119: phase `idle`, the threshold is crossed but no other member is

@@ -232,6 +232,8 @@ export type LaunchPools = {
   pools: RemotePool[]
   /** By account handle. Follows an account through renames and reconnects. */
   keys?: Record<string, string>
+  /** Named profiles sharing the default folder are fixed-account only. */
+  aliases?: string[]
   /** An administrator turned pools off. */
   locked?: true
   /** The first pool needs a confirmation of the terms risk. */

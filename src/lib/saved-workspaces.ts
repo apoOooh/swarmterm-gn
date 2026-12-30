@@ -36,7 +36,16 @@ export interface SavedLeaf {
 }
 /** Overrides for a saved pane that is reattached: the host, not the
  *  (possibly stale) snapshot, knows its current agent and folder. */
-export interface ReattachLeaf { terminalId: string; agentId?: string; cwd?: string }
+export interface ReattachLeaf {
+  terminalId: string
+  agentId?: string
+  cwd?: string
+  /** null identifies Default. Older hosts may not have recorded the owner. */
+  accountId?: string | null
+  sessionId?: string
+  /** Native takeover pinned this generation and the saved session. */
+  verifiedSession?: boolean
+}
 export type SavedNode = SavedLeaf | { type: 'split'; direction: 'horizontal' | 'vertical'; sizes: [number, number]; children: [SavedNode, SavedNode] }
 /** `accountSelections`: the workspace's account choice for split panes. */
 export interface SavedWorkspace { id: string; name: string; cwd: string; layout: SavedNode; worktreeMode: boolean; updatedAt: number; autoOpen?: number; accountSelections?: Record<string, AccountSelection>; normalBuildPriority?: true }
@@ -133,9 +142,30 @@ export function fromSaved(saved: SavedWorkspace, uid: () => string, reattach?: (
     const live = reattach?.(node)
     const savedAgent = templateById(node.agentId).id
     const agentId = live?.agentId ? templateById(live.agentId).id : savedAgent
-    // A session belongs to the agent it was recorded for.
-    const sessionId = agentId === savedAgent ? validSession(agentId, node.sessionId) : undefined
-    return { type: 'leaf', id: uid(), ...(validOwner(node.uploadOwner) ? { uploadOwner: node.uploadOwner } : {}), terminalId: live?.terminalId ?? uid(), agentId, accountId: node.accountId, ...(node.poolId && agentId === savedAgent && agentId === 'claude-code' ? { poolId: node.poolId } : {}), shellId: node.shellId, cwd: live?.cwd || node.cwd, launchMode: agentId === savedAgent ? node.launchMode : undefined, worktreeBranch: node.worktreeBranch, ...(node.name ? { name: node.name } : {}), ...(node.icon ? { icon: node.icon } : {}), ...(node.color ? { color: node.color } : {}), ...(node.headerTint && node.color ? { headerTint: true } : {}), ...(sessionId ? { resumeSessionId: sessionId, sessionId } : {}) }
+    // A crash can land between a switch and the next saved snapshot. The
+    // surviving process owns the pane. Never attach old pool/session state
+    // to another owner, another folder, or an unverified legacy host.
+    const accountId = live ? live.accountId ?? undefined : node.accountId
+    const same = agentId === savedAgent && (!live || (live.accountId !== undefined &&
+      accountId === node.accountId && live.cwd === node.cwd &&
+      (!live.sessionId || live.sessionId === node.sessionId)))
+    const savedSession = same ? validSession(agentId, node.sessionId) : undefined
+    // An ordinary detached host knows the requested startup session at
+    // most. Even an identical id cannot prove what a later /resume opened.
+    const unverified = live && (agentId === 'claude-code' || agentId === 'codex') &&
+      (!live.verifiedSession || !savedSession || live.sessionId !== savedSession)
+    const sessionId = unverified ? undefined : savedSession
+    return {
+      type: 'leaf', id: uid(), ...(validOwner(node.uploadOwner) ? { uploadOwner: node.uploadOwner } : {}),
+      terminalId: live?.terminalId ?? uid(), agentId, accountId,
+      ...(node.poolId && same && !unverified && agentId === 'claude-code' ? { poolId: node.poolId } : {}),
+      shellId: node.shellId, cwd: live?.cwd || node.cwd, launchMode: same ? node.launchMode : undefined,
+      worktreeBranch: same ? node.worktreeBranch : undefined, ...(node.name ? { name: node.name } : {}),
+      ...(node.icon ? { icon: node.icon } : {}), ...(node.color ? { color: node.color } : {}),
+      ...(node.headerTint && node.color ? { headerTint: true } : {}),
+      ...(unverified ? { unverifiedSession: true as const } : {}),
+      ...(sessionId ? { resumeSessionId: sessionId, sessionId } : {})
+    }
   }
   const layout = convert(saved.layout)
   return { id: uid(), savedId: saved.id, name: saved.name, cwd: saved.cwd, layout, focusedLeafId: collectLeaves(layout)[0].id, broadcastActive: false, broadcastLeafIds: [], worktreeMode: saved.worktreeMode, ...(saved.accountSelections ? { accountSelections: saved.accountSelections } : {}), ...(saved.normalBuildPriority ? { normalBuildPriority: true } : {}) }

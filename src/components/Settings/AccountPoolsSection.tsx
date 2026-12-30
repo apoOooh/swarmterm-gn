@@ -42,7 +42,7 @@ export function AccountPoolsSection({ onShowNotifications }: { onShowNotificatio
   const corp = useEdition() === 'corp'
   const [editing, setEditing] = useState<PoolDraft | undefined>()
   const [confirmRisk, setConfirmRisk] = useState(false)
-  const [deleting, setDeleting] = useState<string | undefined>()
+  const [deleting, setDeleting] = useState<AccountPool | undefined>()
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
   useEffect(() => { void refresh() }, [refresh])
@@ -88,14 +88,14 @@ export function AccountPoolsSection({ onShowNotifications }: { onShowNotificatio
           </div>
         })}
       </div>
-      {deleting === pool.id
+      {deleting?.id === pool.id && JSON.stringify(deleting) === JSON.stringify(pool)
         ? <>
           <Button size="sm" variant="destructive" disabled={busy || locked} onClick={() => run(async () => { await remove(pool.id); setDeleting(undefined) })}>Delete</Button>
           <Button size="sm" variant="ghost" onClick={() => setDeleting(undefined)}>Keep</Button>
         </>
         : <>
           <Button size="sm" variant="outline" disabled={busy || locked} onClick={() => { setFailure(null); setEditing(draftFromPool(pool)) }}>Edit</Button>
-          <Button size="sm" variant="ghost" disabled={busy || locked} onClick={() => setDeleting(pool.id)}>Delete</Button>
+          <Button size="sm" variant="ghost" disabled={busy || locked} onClick={() => setDeleting(pool)}>Delete</Button>
         </>}
     </div>
   }
@@ -118,10 +118,10 @@ export function AccountPoolsSection({ onShowNotifications }: { onShowNotificatio
         <Button size="sm" variant="ghost" onClick={() => setConfirmRisk(false)}>Cancel</Button>
       </div>
     </div>}
-    {editing && <PoolEditor initial={editing} accounts={accounts} busy={busy}
+    {editing && <PoolEditor key={editing.id ?? 'new'} initial={editing} accounts={accounts} busy={busy}
       onCancel={() => setEditing(undefined)}
       onSave={draft => run(async () => {
-        await save({ id: draft.id, name: draft.name, provider: 'claude-code', members: draft.members, threshold: draft.threshold, whenExhausted: draft.whenExhausted })
+        await save({ expected: draft.expected, id: draft.id, name: draft.name, provider: 'claude-code', members: draft.members, threshold: draft.threshold, whenExhausted: draft.whenExhausted })
         setEditing(undefined)
       })} />}
     {pools.map(card)}

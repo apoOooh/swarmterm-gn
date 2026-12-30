@@ -114,6 +114,6 @@ export function AccountsPanel({ onLogin, onShowNotifications }: { onLogin: () =>
       </label>
       <p className="text-xs text-muted-foreground">Every subscription sees and can resume every session. Each profile's session folders are merged into one shared store; the originals are kept as backups. Close panes of the affected subscriptions before switching. Turning it off gives each subscription a full copy. Codex sessions are not shared; move them one at a time with the subscription switch in a pane's title bar or "Open in" when resuming.</p>
     </div>}
-    <p className="text-xs text-muted-foreground">Credentials stay in each CLI's own folder; Swarmterm stores names and folder references only. Removing a profile leaves its folder on disk. Usage: Claude Code via its status line while a pane runs, Codex from its session logs; the last numbers are kept across restarts.</p>
+    <p className="text-xs text-muted-foreground">Removing a profile leaves its CLI folder on disk. Percentages show usage consumed. Claude Code reports through the mod or status line. For pooled profiles, Swarmterm also uses the local OAuth token to request usage from Anthropic. Codex usage comes from local session logs. Recent readings survive a restart.</p>
   </section>
 }

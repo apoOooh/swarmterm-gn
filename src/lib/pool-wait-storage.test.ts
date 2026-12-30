@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { POOL_WAITS_STORAGE_KEY, POOL_WAIT_MAX_AGE_MS, deletePoolWait, readPoolWaits, savePoolWait, validHandoffDir, type PoolWaitEntry, type PoolWaitStorage } from './pool-wait-storage'
+import { POOL_WAITS_STORAGE_KEY, POOL_WAIT_MAX_AGE_MS, deletePoolWait, poolWaitKey, readPoolWaits, savePoolWait, validHandoffDir, type PoolWaitEntry, type PoolWaitStorage } from './pool-wait-storage'
 
 const NOW = 1_800_000_000_000
 
@@ -24,6 +24,27 @@ describe('pool wait storage', () => {
     expect(Object.keys(readPoolWaits(s, NOW))).toEqual(['s2'])
   })
 
+  it('keeps waits and suppression with the same session independent by workspace and pane', () => {
+    const s = fakeStorage()
+    const a = entry('same', { workspaceId: 'w1', paneOwner: 'owner' })
+    const b = { ...a, workspaceId: 'w2', fromAccount: 'b' }
+    const c = { ...a, paneOwner: 'other', suppressed: true }
+    for (const wait of [a, b, c]) savePoolWait(s, wait, NOW)
+    expect(Object.values(readPoolWaits(s, NOW))).toEqual([a, b, c])
+    deletePoolWait(s, poolWaitKey(b), NOW)
+    expect(Object.values(readPoolWaits(s, NOW))).toEqual([a, c])
+  })
+
+  it('migrates only the adopted legacy key, preserving unrelated entries', () => {
+    const legacy = entry('s')
+    const old = entry('t', { paneOwner: 'a', workspaceId: 'w' })
+    const s = fakeStorage(JSON.stringify({ s: legacy, t: old }))
+    const scoped = { ...legacy, paneOwner: 'b', workspaceId: 'w' }
+    savePoolWait(s, scoped, NOW, 's')
+    expect(readPoolWaits(s, NOW)).toEqual({ [poolWaitKey(scoped)]: scoped, [poolWaitKey(old)]: old })
+    expect(Object.keys(JSON.parse(s.data.get(POOL_WAITS_STORAGE_KEY)!))).not.toContain('s')
+  })
+
   it('drops entries older than eight days', () => {
     const s = fakeStorage()
     savePoolWait(s, entry('old', { waitingSince: NOW - POOL_WAIT_MAX_AGE_MS - 1 }), NOW)
@@ -38,6 +59,7 @@ describe('pool wait storage', () => {
       badMode: { ...entry('badMode'), mode: 'x' },
       badTime: { ...entry('badTime'), resumeAt: 'soon' },
       badAccount: { ...entry('badAccount'), fromAccount: 3 },
+      badIdentity: { ...entry('badIdentity'), fromIdentity: 'a non-digest' },
       junk: 5
     })
     expect(Object.keys(readPoolWaits(fakeStorage(blob), NOW))).toEqual(['ok'])

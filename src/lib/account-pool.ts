@@ -12,7 +12,7 @@
  * ranks after the known-available members.
  */
 import type { AccountPool } from '@/tauri/accounts'
-import type { AccountUsage, UsageWindow } from './account-usage'
+import { usageWindow, type AccountUsage, type UsageWindow } from './account-usage'
 import type { LoginState } from './account-status'
 
 export interface MemberInput {
@@ -60,8 +60,8 @@ export function memberAvailability(input: MemberInput, threshold: number, nowMs:
     reasons.push('blocked')
     untils.push(input.blockedUntil)
   }
-  const five = windowVerdict(input.usage?.fiveHour, threshold, nowMs)
-  const seven = windowVerdict(input.usage?.sevenDay, threshold, nowMs)
+  const five = windowVerdict(usageWindow(input.usage, 'fiveHour', nowMs), threshold, nowMs)
+  const seven = windowVerdict(usageWindow(input.usage, 'sevenDay', nowMs), threshold, nowMs)
   if (five.kind === 'full') { reasons.push('five-hour'); untils.push(five.until) }
   if (seven.kind === 'full') { reasons.push('seven-day'); untils.push(seven.until) }
   if (reasons.length > 0) {
@@ -154,14 +154,16 @@ export function poolStartAccount(pool: AccountPool, lookup: MemberLookup, nowMs:
  */
 export function poolMemberLookup(
   provider: AccountPool['provider'],
-  accounts: readonly { id: string; agentId: string }[],
-  statuses: Readonly<Record<string, { state: LoginState } | undefined>>,
+  accounts: readonly { id: string; agentId: string; aliasesDefault?: boolean }[],
+  statuses: Readonly<Record<string, { state: LoginState; identity?: string } | undefined>>,
   usage: Readonly<Record<string, AccountUsage | undefined>>,
   blocks: Readonly<Record<string, number | undefined>>
 ): MemberLookup {
   return member => {
-    if (member !== null && !accounts.some(a => a.id === member && a.agentId === provider)) return undefined
+    if (member !== null && !accounts.some(a => a.id === member && a.agentId === provider && !a.aliasesDefault)) return undefined
     const key = `${provider}:${member ?? ''}`
-    return { status: statuses[key]?.state, usage: usage[key], blockedUntil: blocks[blockKey(member)] }
+    const status = statuses[key]
+    const sample = usage[key]
+    return { status: status?.state, usage: sample?.identity === status?.identity ? sample : undefined, blockedUntil: blocks[blockKey(member)] }
   }
 }

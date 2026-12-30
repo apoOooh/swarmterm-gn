@@ -16,51 +16,132 @@ interface AccountPoolState {
   pools: AccountPool[]
   blocks: Record<string, number>
   error: string | null
+  loaded: boolean
   refresh: () => Promise<void>
   save: (pool: SaveAccountPool) => Promise<AccountPool>
   remove: (id: string) => Promise<void>
   /** `accountId` null/undefined = default profile; no `until` clears it. */
-  setBlock: (accountId: string | null | undefined, until?: number) => Promise<void>
+  setBlock: (accountId: string | null | undefined, until?: number, expectedIdentity?: string) => Promise<void>
   /** Login state is only read on demand; fetch the members never checked
    *  before a pick, so they are not ranked `unknown` for no reason. */
-  refreshPoolStatuses: (poolId: string) => Promise<void>
+  refreshPoolStatuses: (poolId: string, force?: boolean) => Promise<void>
 }
 
 export const useAccountPoolStore = create<AccountPoolState>((set, get) => {
   let inFlight: Promise<void> | null = null
+  let revision = 0
   const reread = async (): Promise<void> => {
     // A read started before the write may return the old file.
     if (inFlight) await inFlight
     await get().refresh()
+    if (get().error !== null) throw new Error(get().error!)
   }
+  // Keep a reservation visible while older list reads drain. Native
+  // writes also take the maximum under the file lock.
+  const reservations = new Map<string, number>()
+  const writes = new Map<string, Promise<void>>()
+  const loginChecks = new Map<string, Promise<void>>()
+  // Block keys name folders. A login change invalidates both the old
+  // optimistic maximum and any list read that could put it back. Clear
+  // synchronously before a new login's first hard limit compares resets.
+  useAgentAccountsStore.subscribe((state, prev) => {
+    const changed = Object.entries(state.statuses).filter(([key, status]) =>
+      key.startsWith('claude-code:') && status.identity && prev.statuses[key]?.identity &&
+      status.identity !== prev.statuses[key]?.identity)
+    if (changed.length) {
+      revision++
+      inFlight = null
+      const blocks = { ...get().blocks }
+      for (const [key] of changed) {
+        const id = key.slice('claude-code:'.length)
+        reservations.delete(id)
+        delete blocks[id]
+      }
+      set({ blocks })
+    }
+    // A deleted profile also leaves every pool in Rust.
+    if (changed.length || prev.accounts.some(a => !state.accounts.some(b => b.id === a.id))) void get().refresh()
+  })
   return {
-    pools: [], blocks: {}, error: null,
+    pools: [], blocks: {}, error: null, loaded: false,
     refresh: () => {
       if (inFlight) return inFlight
+      const started = revision
       const request = listAccountPools().then(file => {
-        set({ pools: file.pools, blocks: file.blocks, error: null })
+        if (started !== revision) return
+        const blocks = { ...file.blocks }
+        for (const [key, until] of reservations) blocks[key] = Math.max(blocks[key] ?? 0, until)
+        set({ pools: file.pools, blocks, error: null, loaded: true })
         // Splits pick synchronously, so read the members' login state now
         // (local files only) rather than rank them `unknown` later.
         for (const pool of file.pools) void get().refreshPoolStatuses(pool.id)
       }).catch(error => {
-        set({ error: String(error) })
+        if (started === revision) set({ error: String(error), loaded: false })
       }).finally(() => {
         if (inFlight === request) inFlight = null
       })
       inFlight = request
       return request
     },
-    save: async pool => { const saved = await saveAccountPool(pool); await reread(); return saved },
-    remove: async id => { await deleteAccountPool(id); await reread() },
-    setBlock: async (accountId, until) => { await setAccountBlock(accountId ?? undefined, until); await reread() },
-    refreshPoolStatuses: async poolId => {
+    save: async pool => {
+      const saved = await saveAccountPool(pool)
+      revision++
+      set(s => ({ pools: s.pools.map(p => p.id === saved.id ? saved : p) }))
+      await reread()
+      return saved
+    },
+    remove: async id => {
+      await deleteAccountPool(id, get().pools.find(p => p.id === id))
+      revision++
+      set(s => ({ pools: s.pools.filter(p => p.id !== id) }))
+      await reread()
+    },
+    setBlock: (accountId, until, expectedIdentity) => {
+      const key = accountId ?? ''
+      const current = useAgentAccountsStore.getState().statuses[accountUsageKey('claude-code', accountId ?? undefined)]?.identity
+      if (current && expectedIdentity && current !== expectedIdentity) return Promise.reject(new Error('Account login changed'))
+      if (until !== undefined) {
+        const max = Math.max(get().blocks[key] ?? 0, until)
+        reservations.set(key, max)
+        set(s => ({ blocks: { ...s.blocks, [key]: max } }))
+      }
+      const write = async (): Promise<void> => {
+        try {
+          await setAccountBlock(accountId ?? undefined, until, expectedIdentity ?? current)
+        } finally {
+          // A login change can reject a queued update. Reconcile even on
+          // failure so a provisional hold never sticks to the new account.
+          revision++
+          if (writes.get(key) === request) reservations.delete(key)
+          await reread()
+        }
+      }
+      const request: Promise<void> = (writes.get(key) ?? Promise.resolve()).then(write, write).finally(() => {
+        if (writes.get(key) === request) {
+          writes.delete(key)
+          reservations.delete(key)
+        }
+      })
+      writes.set(key, request)
+      return request
+    },
+    refreshPoolStatuses: async (poolId, force = false) => {
+      if (!get().loaded) return
       const pool = get().pools.find(p => p.id === poolId)
       if (!pool) return
       const accounts = useAgentAccountsStore.getState()
       await Promise.all(pool.members.map(member => {
         const id = member ?? undefined
-        if (accounts.statuses[accountUsageKey(pool.provider, id)]) return undefined
-        return accounts.refreshStatus(pool.provider, id)
+        const key = accountUsageKey(pool.provider, id)
+        if (!force && (accounts.statuses[key] || accounts.checkingStatus(key))) return undefined
+        if (!force) return accounts.refreshStatus(pool.provider, id).then(() => {})
+        const active = loginChecks.get(key)
+        if (active) return active
+        const check = accounts.refreshStatus(pool.provider, id).then(status => {
+          if (!status) throw new Error('Could not verify account login status')
+        }).finally(() => loginChecks.delete(key))
+        loginChecks.set(key, check)
+        return check
       }))
     }
   }
@@ -78,17 +159,13 @@ export function currentMemberLookup(pool: AccountPool): MemberLookup {
  * so the caller falls back to a plain, unpooled pane.
  */
 export function pickPoolStart(poolId: string, nowMs = Date.now()): { accountId?: string } | undefined {
+  const accounts = useAgentAccountsStore.getState()
+  if (!useAccountPoolStore.getState().loaded || accounts.error !== null || accounts.isRefreshing()) return undefined
   const pool = useAccountPoolStore.getState().pools.find(p => p.id === poolId)
   if (!pool) return undefined
   const start = poolStartAccount(pool, currentMemberLookup(pool), nowMs)
   return start && { accountId: start.account ?? undefined }
 }
-
-// A deleted profile also leaves every pool in Rust; reread so the mirror
-// does not keep showing it.
-useAgentAccountsStore.subscribe((state, prev) => {
-  if (prev.accounts.some(a => !state.accounts.some(b => b.id === a.id))) void useAccountPoolStore.getState().refresh()
-})
 
 const POLL_TICK_MS = 30_000
 
@@ -110,10 +187,14 @@ export function startPoolUsagePoll(runningAccounts: () => ReadonlySet<string | n
   const tick = (): void => {
     const now = Date.now()
     const usage = useAccountUsageStore.getState().byAccount
+    const pools = useAccountPoolStore.getState()
     const members = new Set(membersToPoll(
-      pooledClaudeMembers(useAccountPoolStore.getState().pools),
+      pooledClaudeMembers(pools.loaded ? pools.pools : []),
       runningAccounts(),
-      member => usage[accountUsageKey('claude-code', member ?? undefined)]?.at,
+      member => {
+        const sample = usage[accountUsageKey('claude-code', member ?? undefined)]
+        return sample?.source === 'provider' ? undefined : sample?.at
+      },
       now
     ))
     // A member that got a reporting pane drops its schedule (once its fetch
@@ -126,17 +207,23 @@ export function startPoolUsagePoll(runningAccounts: () => ReadonlySet<string | n
       if (entry.busy || entry.at > now) continue
       entry.busy = true
       const id = member ?? undefined
-      void useAgentAccountsStore.getState().refreshStatus('claude-code', id, true).then(status => {
+      let retryAfter = 0
+      const current = (): boolean => {
+        const state = useAccountPoolStore.getState()
+        return state.loaded && state.pools.some(p => p.provider === 'claude-code' && p.members.includes(member))
+      }
+      void useAgentAccountsStore.getState().refreshStatus('claude-code', id, true, current).then(status => {
+        retryAfter = status?.retryAfterMs ?? 0
         // Logged out or connected without usage is no poll failure.
         entry.failures = status ? 0 : entry.failures + 1
       }).finally(() => {
-        entry.at = Date.now() + nextPollDelay(entry.failures)
+        entry.at = Date.now() + Math.max(retryAfter, nextPollDelay(entry.failures))
         entry.busy = false
       })
     }
   }
   tick()
   const timer = setInterval(tick, POLL_TICK_MS)
-  const unsubscribe = useAccountPoolStore.subscribe((state, prev) => { if (state.pools !== prev.pools) tick() })
+  const unsubscribe = useAccountPoolStore.subscribe((state, prev) => { if (state.pools !== prev.pools || state.loaded !== prev.loaded) tick() })
   return () => { clearInterval(timer); unsubscribe() }
 }

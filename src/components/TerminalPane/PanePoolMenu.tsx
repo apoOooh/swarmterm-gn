@@ -33,9 +33,10 @@ export interface PanePoolView {
 }
 
 export function usePanePoolView(terminalId: string, poolId: string | undefined, agentId: string, accountId: string | undefined): PanePoolView {
-  const pool = useAccountPoolStore(s => (poolId === undefined ? undefined : s.pools.find(p => p.id === poolId)))
+  const pool = useAccountPoolStore(s => (!s.loaded || poolId === undefined ? undefined : s.pools.find(p => p.id === poolId)))
   const rotation = usePoolRotationStore(s => s.byId[terminalId])
   const sample = useAccountUsageStore(s => s.byAccount[accountUsageKey(agentId, accountId)])
+  const login = useAgentAccountsStore(s => s.statuses[accountUsageKey(agentId, accountId)]?.state)
   const pending = usePendingSwitchStore(s => (s.byId[terminalId]?.source === 'pool' ? s.byId[terminalId] : undefined))
   const hold = usePendingSwitchStore(s => (s.byId[terminalId]?.source === 'pool' ? s.hold[terminalId] ?? null : null))
   const subagentEntry = useSubagentStore(s => s.byId[terminalId])
@@ -44,16 +45,16 @@ export function usePanePoolView(terminalId: string, poolId: string | undefined, 
   // The "forced in N min" countdown needs a re-render while it runs.
   const [, tick] = useReducer((n: number) => n + 1, 0)
   useEffect(() => {
-    if (forcedAt === undefined) return
+    if (forcedAt === undefined && !sample) return
     const id = window.setInterval(tick, 30_000)
     return () => window.clearInterval(id)
-  }, [forcedAt])
+  }, [forcedAt, sample])
   const pooled = pool !== undefined && agentId === 'claude-code'
   return {
     pool: pooled ? pool : undefined,
     rotation: pooled ? rotation : undefined,
     chip: pooled ? phaseChip(rotation, now, { hold, forcedAt, subagents: runningSubagents(subagentEntry, getTerminalGeneration(terminalId), now) }) : undefined,
-    usage: agentId === 'claude-code' || agentId === 'codex' ? usageCompact(sample, now) : undefined
+    usage: (!login || login === 'connected') && (agentId === 'claude-code' || agentId === 'codex') ? usageCompact(sample, now) : undefined
   }
 }
 
@@ -74,13 +75,24 @@ interface PoolMenuItemsProps {
 /** The "Pools" group of a Claude Code pane's account menu. */
 export function PoolMenuItems({ terminalId, accountId, view, onPoolChange }: PoolMenuItemsProps): React.ReactElement | null {
   const pools = useAccountPoolStore(s => s.pools)
+  const loaded = useAccountPoolStore(s => s.loaded)
+  // This menu is mounted only while open. A different member can change
+  // the named destination without changing the current pane's usage.
+  useAccountUsageStore(s => s.byAccount)
+  useAgentAccountsStore(s => s.statuses)
+  useAccountPoolStore(s => s.blocks)
+  const [, tick] = useReducer((n: number) => n + 1, 0)
+  useEffect(() => {
+    const id = window.setInterval(tick, 1000)
+    return () => window.clearInterval(id)
+  }, [])
   const accounts = useAgentAccountsStore(s => s.accounts)
   // Pools hold Claude Code profiles only, so the default member is Claude's.
   const defaultName = defaultAccountLabel('claude-code', useAgentAccountsStore(s => s.defaultNames))
   const pending = usePendingSwitchStore(s => s.byId[terminalId])
   const locked = usePolicyStore(s => s.policy.disableAccountPool)
   const { pool, rotation } = view
-  if (pools.length === 0 && pool === undefined) return null
+  if (!loaded || (pools.length === 0 && pool === undefined)) return null
   const now = Date.now()
   const lookup = pool && currentMemberLookup(pool)
   const next = pool && lookup && menuNextTarget(pool, accountId ?? null, rotation, lookup, now)
@@ -100,7 +112,7 @@ export function PoolMenuItems({ terminalId, accountId, view, onPoolChange }: Poo
       <Check className={pool?.id === p.id ? 'h-3.5 w-3.5' : 'h-3.5 w-3.5 opacity-0'} />{p.name}
     </DropdownMenuItem>)}
     {leaveVisible && <DropdownMenuItem onSelect={() => onPoolChange?.(undefined)}>Leave pool</DropdownMenuItem>}
-    {model.switchNow.visible && <DropdownMenuItem disabled={!model.switchNow.enabled} onSelect={() => rotationStore.switchNow(terminalId)}>
+    {model.switchNow.visible && <DropdownMenuItem disabled={!model.switchNow.enabled} onSelect={() => { if (next !== undefined && useAccountPoolStore.getState().pools.includes(pool!)) rotationStore.switchNow(terminalId, next) }}>
       {nextName ? `Switch now to ${nextName}` : why ? `Switch now — ${why}` : 'Switch now'}
     </DropdownMenuItem>}
     {model.skip.visible && <DropdownMenuItem disabled={!model.skip.enabled} onSelect={() => rotationStore.skipTarget(terminalId, next)}>
