@@ -137,11 +137,15 @@ export function CreateDialog({ intent, canResume, client, rows, launch, partial,
   const badName = !session && !!name.trim() && !validWorkspaceName(name)
   const picker = useRef<HTMLSelectElement>(null)
   const refreshList = useRef<HTMLButtonElement>(null)
+  const submitButton = useRef<HTMLButtonElement>(null)
   useLayoutEffect(() => {
-    // The disabled submit button releases keyboard focus during the request.
-    if (resume && response?.error && document.activeElement === document.body)
+    // A fast refusal can arrive before the browser blurs the disabled
+    // submit button. Preserve focus if the user moved to a different control.
+    if (!resume || !response?.error) return
+    const active = document.activeElement
+    if (active === submitButton.current || active === document.body || active === dialog.current)
       refreshList.current?.focus()
-  }, [resume, response])
+  }, [resume, response, dialog])
   const invalidName = useRef<HTMLElement>(null)
   useLayoutEffect(() => {
     if (badName) invalidName.current?.scrollIntoView({ block: 'nearest' })
@@ -337,7 +341,7 @@ export function CreateDialog({ intent, canResume, client, rows, launch, partial,
         {!busy && !!workspaces.length && (problem || response?.error) && <p role="alert">{problem ?? response?.error}</p>}
         {!resume && account === null && <small>Choose an account or pool to try again.</small>}
         <button onClick={dismiss}>{busy ? 'Close' : 'Cancel'}</button>
-        <button className="primary" aria-live="polite" disabled={!missing && disabled}
+        <button ref={submitButton} className="primary" aria-live="polite" disabled={!missing && disabled}
           onClick={() => missing ? pickWorkspace() : void submit()}>
           {missing ? 'Choose a workspace' : created ? 'Opening session…' : busy ? 'Creating…' : resume ? 'Resume in new pane' : session ? 'Start session' : 'Create workspace'}
         </button>
