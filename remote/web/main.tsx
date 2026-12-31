@@ -21,6 +21,15 @@ import { fromNotification, remember, takeReturn } from './return'
 import { unsaved, useUnsaved } from './unsaved'
 import { valid } from '../../src/remote/channel'
 
+// Only the installed Android app opts into painting behind the gesture
+// area. Its controls still use the browser's safe-area insets.
+if (installed() && /Android/i.test(navigator.userAgent)) {
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="viewport"]')
+  if (meta) meta.content = meta.content.replace('viewport-fit=contain', 'viewport-fit=cover')
+  const theme = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+  if (theme) theme.content = getComputedStyle(document.documentElement).getPropertyValue('--panel').trim() || theme.content
+}
+
 // Some mobile browsers resize only the visual viewport for the keyboard.
 const viewport = window.visualViewport
 function updateViewport() {

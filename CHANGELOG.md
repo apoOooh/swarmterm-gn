@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Installed Android builds of Remote request a dark background behind the gesture bar on supported browsers. Chat controls stay above the navigation inset.
+
 ## [1.37.9] - 2026-12-31
 
 ### Remote chat

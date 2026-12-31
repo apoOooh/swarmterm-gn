@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { history, inventory } from './mobile-fixture.mjs'
+import { standalone } from './mobile-pwa.mjs'
 
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 async function open(page) {
@@ -31,6 +32,42 @@ async function selectedVisible(page, selector, text) {
 // Measurements use real nested controls, including the scrollable phone panel.
 // An element fitting the document can still extend beyond its own scrollport.
 export function registerLayout(mobile) {
+  mobile('installed Android paints the gesture inset without moving chat controls under it', async ({ page }) => {
+    if (page.context().browser().browserType().name() !== 'chromium') return
+    const cdp = await page.context().newCDPSession(page)
+    await open(page)
+    assert.match(await page.locator('meta[name=viewport]').getAttribute('content'), /viewport-fit=cover/)
+    const field = page.locator('.composer textarea')
+    await field.fill('Please verify the latest changes.')
+    await button(page, 'Send').tap()
+    await page.locator('.thread').getByLabel('Sent to pane').waitFor()
+    for (const [width, height, top, bottom] of [
+      [555, 828, 0, 15], [320, 568, 24, 34], [412, 915, 36, 24], [844, 390, 0, 21], [640, 320, 0, 16],
+    ]) {
+      await page.setViewportSize({ width, height })
+      await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top, bottom } })
+      await page.waitForFunction(h => document.querySelector('.composer').getBoundingClientRect().bottom === h, height)
+      const shots = process.env.REMOTE_BAR_SHOTS
+      if (shots) await page.screenshot({ path: shots + '/gesture-' + width + '.png', animations: 'disabled' })
+      assert.ok(await page.evaluate(({ top, bottom }) => {
+        const footer = document.querySelector('.composer')
+        const send = footer.querySelector('button[aria-label=Send]')
+        const box = send.getBoundingClientRect()
+        const theme = document.querySelector('meta[name=theme-color]').content
+        const rect = footer.getBoundingClientRect()
+        return document.querySelector('.session-heading b').getBoundingClientRect().top >= top &&
+          theme === getComputedStyle(footer).getPropertyValue('--panel').trim() &&
+          getComputedStyle(footer).backgroundColor === 'rgb(21, 26, 34)' &&
+          document.elementFromPoint(innerWidth / 2, innerHeight - 1) === footer &&
+          parseFloat(getComputedStyle(footer, '::before').bottom) > bottom &&
+          box.bottom <= rect.bottom - bottom && send.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
+      }, { top, bottom }), String(width))
+    }
+  }, { beforePair: async page => {
+    await standalone(page)
+    await page.addInitScript(() => Object.defineProperty(navigator, 'userAgent', { value: 'Mozilla/5.0 (Linux; Android 15)' }))
+  } })
+
   mobile('chat bars clear system insets after send and keyboard dismissal', async f => {
     const { page } = f
     if (page.context().browser().browserType().name() !== 'chromium') return
