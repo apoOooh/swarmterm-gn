@@ -14,6 +14,7 @@ import { registerComposer } from './mobile-composer.mjs'
 import { registerInput } from './mobile-input.mjs'
 import { registerDelivery } from './mobile-delivery.mjs'
 import { registerLayout } from './mobile-layout.mjs'
+import { registerDisplay } from './mobile-display.mjs'
 import { registerMedia } from './mobile-media.mjs'
 import { registerData } from './mobile-data.mjs'
 import { registerFormat } from './mobile-format.mjs'
@@ -52,6 +53,7 @@ registerInput(mobile)
 registerDelivery(mobile)
 registerFormat(mobile)
 registerLayout(mobile)
+registerDisplay(mobile)
 registerMedia(mobile)
 registerData(mobile)
 registerHistory(mobile)

@@ -10,7 +10,7 @@
 }
 .media-open span,
 .media-list strong {
-  font-size: 12px;
+  font-size: var(--text-12);
   border-radius: 12px;
   padding: 2px 6px;
   background: #103c32;

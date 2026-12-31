@@ -2,7 +2,7 @@ import { createServer, STATUS_CODES } from 'node:http'
 import { createHash, randomBytes } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { WebSocketServer } from 'ws'
-import { createPush, KINDS, pushTable } from './push.mjs'
+import { createPush, KINDS, pushSignal, pushTable } from './push.mjs'
 
 export const random = () => randomBytes(32).toString('hex')
 const hash = (value) => createHash('sha256').update(value).digest('hex')
@@ -82,6 +82,18 @@ export function gateway({
     for (const ws of browsers) if (ws.user === user) shut(ws, 'superseded', CLOSE.expired)
   })
   const lookup = (id) => db.prepare('SELECT * FROM devices WHERE id=?').get(id)
+  function subscribed(id) {
+    return !!db.prepare("SELECT 1 FROM push JOIN push_policy USING(endpoint,device) WHERE device=? AND kind='account' AND json_array_length(policy,'$.events')>0 LIMIT 1").get(id)
+  }
+  function updateConsent(id) {
+    const pc = devices.get(id)
+    if (!pc || !push) return
+    const enabled = subscribed(id)
+    if (enabled !== pc.accounts) {
+      pc.accounts = enabled
+      send(pc, { kind: 'accountAlerts', enabled })
+    }
+  }
   const logStranger = sparse(log)
   const send = (ws, frame) => ws.send(JSON.stringify(frame))
   const age = (since) => (since ? Math.round((Date.now() - since) / 1000) : undefined)
@@ -134,7 +146,7 @@ export function gateway({
             .map((d) => ({ ...d, online: devices.has(d.id) })),
         )
       }
-      if (req.method === 'GET' && req.url === '/api/push' && push) return respond(200, { key: push.publicKey })
+      if (req.method === 'GET' && req.url === '/api/push' && push) return respond(200, { key: push.publicKey, alerts: 1 })
       if (
         req.method !== 'POST' ||
         req.headers.origin !== origin ||
@@ -152,10 +164,12 @@ export function gateway({
       let body = ''
       for await (const chunk of req) {
         body += chunk
-        // A push endpoint alone may be 1,024 characters long.
-        if (body.length > (pushAction ? 2048 : 1024)) return respond(413)
+        // A policy can include sixteen opaque account handles, on top of
+        // the 1,024-character endpoint and browser keys.
+        if (body.length > (pushAction === 'subscribe' ? 4096 : pushAction ? 2048 : 1024)) return respond(413)
       }
       const fields = JSON.parse(body)
+      if (body.length > 2048 && !fields.policy) return respond(413)
       const { id } = fields
       // Signing out removes a browser's subscription for every PC at once.
       const everyPc = pushAction === 'unsubscribe' && id === undefined
@@ -164,7 +178,17 @@ export function gateway({
       if (pushAction) {
         if (!everyPc && lookup(id)?.owner !== user.owner) return respond(404)
         if (pushAction !== 'status') renew(user)
-        return respond(...(await push.act(pushAction, user, id, fields)))
+        // A replaced or gone endpoint may remove the final subscription on
+        // other PCs. Recheck all affected PCs, including the previous owner.
+        const affected = pushAction !== 'status' && typeof fields.endpoint === 'string'
+          ? db.prepare("SELECT device FROM push WHERE endpoint=? AND kind='account'").all(fields.endpoint).map(row => row.device)
+          : []
+        const result = await push.act(pushAction, user, id, fields)
+        if (pushAction !== 'status') {
+          if (id) affected.push(id)
+          for (const device of new Set(affected)) updateConsent(device)
+        }
+        return respond(...result)
       }
       // An open page asks for the PC list by itself. Only an action is a use.
       renew(user)
@@ -258,9 +282,14 @@ export function gateway({
           }
           // Other control frames are for a newer gateway. The PC would drop the phone over one.
           if (ws.beats && text.startsWith('{')) {
-            const { kind, visible } = JSON.parse(text)
-            if (kind === 'visible') ws.away = visible === false
-            if (ws.away && ws.peer) release(ws.peer)
+            const { kind, visible, recipients } = JSON.parse(text)
+            if (kind === 'visible') {
+              const previous = ws.recipients
+              ws.away = visible === false
+              ws.recipients = Array.isArray(recipients) && recipients.length <= KINDS.length && recipients.every(valid)
+                ? recipients : undefined
+              if (ws.peer && (ws.away || (ws.recipients && previous?.join() !== ws.recipients.join()))) release(ws.peer)
+            }
             return
           }
           if (!ws.peer) return
@@ -298,30 +327,36 @@ export function gateway({
     if (peer.bufferedAmount > 2097152) return shut(peer, 'phone_buffer', CLOSE.slow)
     forward(peer, text)
   }
-  function control(ws, { kind, type, notice, wait }) {
+  function control(ws, frame) {
+    const { kind, type, wait } = frame
     if (wait !== undefined && !valid(wait)) return
-    if (type !== 'waiting' || !valid(notice)) notice = undefined
+    const notice = type !== 'admin' && valid(frame.notice) ? frame.notice : undefined
     const key = wait ? type + ':' + wait : notice ?? type
     if (!KINDS.includes(type) || !push) return
     // Answered meanwhile, so leaving the page must not notify any more.
     if (kind === 'settled') ws.held.delete(key)
     if (kind !== 'notify') return
-    // A phone that has not said otherwise is showing the page.
-    if (ws.peer && !ws.peer.away) {
-      if (ws.held.size >= 128 && !ws.held.has(key)) ws.held.delete(ws.held.keys().next().value)
-      ws.held.set(key, { type, notice, wait, at: Date.now() })
-    } else void notify(ws, type, notice, wait)
+    const signal = pushSignal(frame)
+    if (signal && !(wait && ws.held.has(key))) void notify(ws, key, signal, Date.now())
   }
-  /** The phone went away right after a notification was kept back for it. */
+  /** The phone went away, or has identified its own subscriptions. */
   function release(ws) {
-    for (const { type, at, notice, wait } of ws.held.values()) if (Date.now() - at < HELD_MS) void notify(ws, type, notice, wait)
-    ws.held.clear()
+    const held = ws.held
+    ws.held = new Map()
+    for (const [key, { signal, at, pending }] of held)
+      if (Date.now() - at < (signal.wait ? (signal.type === 'waiting' ? 3600000 : 300000) : HELD_MS))
+        void notify(ws, key, signal, at, pending)
   }
   /** Never throws: a locked or damaged database must not cost the PC its connection. */
-  async function notify(ws, type, notice, wait) {
+  async function notify(ws, key, signal, at, pending) {
     try {
       const owner = lookup(ws.id)?.owner
-      if (owner) await push.notify(ws.id, owner, type, notice, wait)
+      const visible = ws.peer && !ws.peer.away ? ws.peer : undefined
+      const gone = owner && await push.notify(ws.id, owner, signal, visible, pending, remaining => {
+        if (ws.held.size >= 128 && !ws.held.has(key)) ws.held.delete(ws.held.keys().next().value)
+        ws.held.set(key, { signal, at, pending: remaining })
+      })
+      if (gone) for (const id of devices.keys()) updateConsent(id)
     } catch {
       log({ event: 'push_failed', device: short(ws.id) })
     }
@@ -354,7 +389,8 @@ export function gateway({
       devices.set(id, ws)
       // The phone was revoked on the PC, maybe while the PC was offline.
       if (paired === false) forgetPush(id)
-      send(ws, { kind: 'online', beats: true, ...(push && { push: true }) })
+      ws.accounts = !!push && subscribed(id)
+      send(ws, { kind: 'online', beats: true, ...(push && { push: true, alerts: 1 }), ...(ws.accounts && { accounts: true }) })
       log({ event: 'desktop_online', conn: ws.conn, device: short(id) })
     } else if (!join(ws, id, record, { tab, take, beats })) return
     ws.id = id
@@ -385,7 +421,7 @@ export function gateway({
     pc.owed++
     renew(ws.user)
     send(pc, { kind: 'joined' })
-    send(ws, ws.beats ? { kind: 'joined', beats: true, ...(push && { push: true }) } : { kind: 'joined' })
+    send(ws, ws.beats ? { kind: 'joined', beats: true, ...(push && { push: true, alerts: 1 }) } : { kind: 'joined' })
     log({
       event: 'phone_joined', conn: ws.conn, device: short(id), pc_conn: pc.conn,
       replaced: holder ? (same ? 'same_tab' : 'taken_over') : undefined,

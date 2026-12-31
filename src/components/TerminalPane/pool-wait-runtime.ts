@@ -10,6 +10,7 @@ import { deletePoolWait, poolWaitKey, readPoolWaits, savePoolWait, type PoolWait
 import { getTerminalGeneration, getTerminalSpawnId } from '@/lib/terminal-registry'
 import { canContinue, livePoolProcess, memberIdentity, nativeRetry, poolById, poolInventoryReady, suppressionEnd } from './pool-runtime-binding'
 import { onAgentSession } from '@/tauri/sessions'
+import { reportPoolAlert } from '@/lib/pool-alerts'
 import { sendSystemNotification } from '@/tauri/notification'
 import { currentMemberLookup, useAccountPoolStore } from '@/store/account-pool-store'
 import { useAgentStateStore } from '@/store/agent-state-store'
@@ -60,6 +61,7 @@ function usableHandoff(r: PoolRotation): string | undefined {
 function notify(terminalId: string, e: RotationEvent, alert = true): void {
   const detail = useTerminalTitleStore.getState().titles[terminalId] ?? ''
   useNotificationCenterStore.getState().add(rotationEntry(terminalId, detail, e, Date.now()))
+  reportPoolAlert(terminalId, alert ? e : undefined)
   if (!alert) return
   const prefs = useNotificationPrefStore.getState().prefs
   if (!rotationAlerts(prefs, e)) return

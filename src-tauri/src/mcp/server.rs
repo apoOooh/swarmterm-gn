@@ -799,6 +799,19 @@ async fn hook_handler(
         let Some((spawn_id, config_dir)) = matched else {
             return StatusCode::NO_CONTENT.into_response();
         };
+        if let Some(issue) = body.account_issue.filter(|_| {
+            session.agent_id == "claude-code" && matches!(body.signal, crate::hook::Signal::Idle)
+        }) {
+            let at_ms = crate::warroom::now_ms();
+            let identity = observed_login(config_dir.clone()).await;
+            let _ = app.emit(
+                "agent:account-issue",
+                serde_json::json!({
+                    "terminalId": terminal_id, "spawnId": spawn_id, "sessionId": session.session_id,
+                    "event": issue, "atMs": at_ms, "identity": identity,
+                }),
+            );
+        }
         // SWA-114: a subscription limit of THIS pane's session (matched
         // above, so never a nested agent), Claude Code only. Emitted before
         // the turn checks: a stale Stop drop below must not swallow it. An

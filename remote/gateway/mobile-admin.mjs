@@ -12,6 +12,26 @@ function paired(admin) {
 }
 
 export function registerAdmin(mobile) {
+  mobile('administrator notification opens only current PC information without taking action', async f => {
+    const { page } = f
+    const pc = f.pairingLink.split('#pair=')[1].split('.')[0]
+    const input = '#admin=' + pc + ':' + '1'.repeat(64)
+    await page.getByLabel('Admin request').waitFor()
+    await page.evaluate(hash => { location.hash = hash }, input)
+    await page.getByText('Review the current administrator request on this PC.').waitFor()
+    await page.getByLabel('Admin request').waitFor()
+    await f.push({ ...inventory(), event: 'workspace.changed', adminWait: '2'.repeat(64),
+      admin: { request: { ...request, handle: 'new', label: 'replacement-box' } } })
+    await page.getByText('An agent asks for root on replacement-box').waitFor()
+    await page.evaluate(hash => { location.hash = hash }, input)
+    await page.getByText(/A different request is now pending/).waitFor()
+    await f.push({ ...inventory(), event: 'workspace.changed' })
+    await page.getByLabel('Admin request').waitFor({ state: 'hidden' })
+    await page.evaluate(hash => { location.hash = hash }, input)
+    await page.getByText('This administrator request is no longer pending.').waitFor()
+    assert.deepEqual(f.requests.filter(q => q.op.startsWith('admin.')), [])
+  }, paired({ request }))
+
   mobile('admin request shows its details and sends the password once', async f => {
     const { page } = f
     const card = page.getByLabel('Admin request')

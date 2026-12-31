@@ -1,5 +1,6 @@
 import { onAgentQuestion, useAgentStateStore } from '@/store/agent-state-store'
-import { getTerminalGeneration, getTerminalStatus, subscribeTerminalStatus } from '@/lib/terminal-registry'
+import { waitingEvent } from './waiting-event'
+import { getRemoteScreen, getQuestionScreen, getTerminalGeneration, getTerminalStatus, subscribeTerminalStatus } from '@/lib/terminal-registry'
 import { later } from './clock'
 import { notifyPhone, settlePhone } from './desktop'
 
@@ -11,7 +12,17 @@ export const WAITING_MS = 10000
  * focused pane counts too: its user may have left with the window open.
  */
 export function watchWaiting(
-  notify: (tid: string) => void = tid => void notifyPhone('waiting', tid),
+  notify: (tid: string) => void = tid => {
+    let event = 'other'
+    try {
+      const current = getRemoteScreen(tid)
+      const held = current?.held
+      const rows = held && !held.review && held.kind !== 'other' ? JSON.parse(held.view) : []
+      event = waitingEvent(Array.isArray(rows) && rows.every(r => typeof r === 'string') ? rows.join('\n') : '',
+        !!getQuestionScreen(tid), !!held && !held.review && (held.kind === 'request' || current?.requestedAt !== undefined))
+    } catch { /* A terminal can retire as the wait timer fires. */ }
+    notifyPhone('waiting', tid, { event })
+  },
   settle: (tid: string) => void = tid => settlePhone('waiting', tid),
 ) {
   const pending = new Map<string, () => void>()

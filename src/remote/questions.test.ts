@@ -1,5 +1,5 @@
 import { beforeEach, expect, test, vi } from 'vitest'
-import type { QuestionScreen } from '@/lib/question-screen'
+import { questionScreen, type QuestionScreen } from '@/lib/question-screen'
 import { useAgentStateStore } from '@/store/agent-state-store'
 import { useTerminalTypingStore } from '@/store/terminal-typing-store'
 import type { Request } from './protocol'
@@ -139,6 +139,36 @@ test('opening a Codex side question sends only its shortcut', async () => {
   await expect(deliverQuestion(q, target)).resolves.toMatchObject({ note: 'Opened' })
   expect(keys()).toEqual(['\x1b[1;2D'])
   expect(target.consumeAnswer).not.toHaveBeenCalled()
+})
+
+test('a 44-column Codex side picker verifies a long custom answer before a single Enter', async () => {
+  const answer = 'Please compare acting and craft awards before deciding which films should appear. '.repeat(2).trim()
+  const panel = (selected: number, pasted?: string, total = 4) => {
+    const rows = ['  1 of ' + total, '  Which films should qualify for the Oscar', '  row?', '',
+      '    1. All winners, including films with', '       acting or craft wins, excluding', '       nominations',
+      '    2. Best Picture winners only', '    3. All winners and nominees', '    4. Other']
+    rows[[4, 7, 8, 9][selected]] = rows[[4, 7, 8, 9][selected]].replace('    ', '  › ')
+    if (pasted) rows.splice(9, 1, ...pasted.match(/.{1,34}(?: |$)|.{34}/g)!.map((s, i) => (i ? '       ' : '  › 4. ') + s))
+    rows.push('', '  enter submit   ctrl+] skip', '  shift+→ main prompt', '  shift+← next question')
+    return questionScreen('codex', { rows, cols: 44, cursor: 9, plain: i => rows[i] }, pasted)!
+  }
+  cli.screen = panel(0)
+  expect(form()?.answerArea).toEqual({ columns: 34, rows: 8 })
+  const numbered = 'a'.repeat(34) + ' 1. Example'
+  expect(panel(3, numbered)?.text).toBe(numbered)
+  const q = request()
+  await expect(deliverQuestion({ ...q, answer: { ids: [], text: 'x'.repeat(273) } }, target))
+    .rejects.toMatchObject({ reason: 'answerLength' })
+  const wrapped = Array(9).fill('a'.repeat(20)).join(' ')
+  await expect(deliverQuestion({ ...q, answer: { ids: [], text: wrapped } }, target))
+    .rejects.toMatchObject({ reason: 'answerLength' })
+  expect(keys()).toEqual([])
+  for (const index of [1, 2, 3]) cli.write.mockImplementationOnce(() => { cli.screen = panel(index) })
+  cli.write.mockImplementationOnce(() => { cli.screen = panel(3, answer) })
+    .mockImplementationOnce(() => { cli.screen = panel(0, undefined, 3) })
+  await expect(deliverQuestion({ ...q, answer: { ids: [], text: answer } }, target))
+    .resolves.toMatchObject({ note: 'Next question' })
+  expect(keys()).toEqual(['\x1b[B', '\x1b[B', '\x1b[B', '\x1b[200~' + answer + '\x1b[201~', '\r'])
 })
 
 test('Codex notes read back exactly on a chosen answer before Enter', async () => {

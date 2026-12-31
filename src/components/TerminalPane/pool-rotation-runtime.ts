@@ -30,6 +30,7 @@ import {
 import { getTerminalGeneration, getTerminalSpawnId } from '@/lib/terminal-registry'
 import { HOLD_RECHECK_MS } from '@/lib/war-room-delivery'
 import { onAgentLimit, type AgentLimitEvent } from '@/tauri/agent-state'
+import { reportPoolAlert, reportLimitAlert } from '@/lib/pool-alerts'
 import { sendSystemNotification } from '@/tauri/notification'
 import { onAgentSession } from '@/tauri/sessions'
 import type { AccountPool } from '@/tauri/accounts'
@@ -147,6 +148,7 @@ const nameOf = (member: MemberId | undefined): string => {
 export function notifyPool(terminalId: string, e: RotationEvent): void {
   const detail = useTerminalTitleStore.getState().titles[terminalId] ?? ''
   useNotificationCenterStore.getState().add(rotationEntry(terminalId, detail, e, Date.now()))
+  reportPoolAlert(terminalId, e)
   const prefs = useNotificationPrefStore.getState().prefs
   if (!rotationAlerts(prefs, e)) return
   if (prefs.sound) playChime('attention')
@@ -386,6 +388,7 @@ function onLimit(e: AgentLimitEvent, active?: () => boolean): 'pending' | void {
   const sampledAt = window?.sampledAt ?? usage?.at
   const until = resolveLimitReset(e.reset, e.window, sampledAt !== undefined && sampledAt <= e.atMs ? window?.resetsAt : undefined, e.atMs)
   if (until <= now) return
+  if (now - e.atMs <= 60_000) reportLimitAlert(leaf.accountId, e.window, e.identity, until)
   // Rust matched a Claude subscription StopFailure to this pane's own
   // active process. It can strand SubagentStart counts without matching
   // stops, including on manual switches and accounts outside any pool.

@@ -12,7 +12,7 @@
   --danger: #ffa8ac;
   /* Whatever is first in the page keeps clear of the status bar. */
   --inset-top: env(safe-area-inset-top);
-  font: 16px/1.5 system-ui, sans-serif;
+  font: 100%/1.5 system-ui, sans-serif;
   background: var(--bg);
   color: var(--text);
 }
@@ -21,6 +21,32 @@
 }
 body {
   margin: 0;
+}
+/* Use one absolute scale per reading surface. Dialogs can be mounted
+   inside another surface or portalled directly into the body. */
+:where(body, .remote-dialog) {
+  --text-base: var(--app-text, 1rem);
+}
+:where(.thread, .chat-search, .composer, .preview-controls, .input-context,
+  .menu-controls, .manual-answer, .dialog-pages, .reply-preview, .attachments) {
+  --text-base: var(--chat-text, 1rem);
+}
+:where(.directory-panel, .pane-drawer, .recent-view > article) {
+  --text-base: var(--workspace-text, 1rem);
+}
+/* Token numbers are sizes at the default base of 16. Resolve the tokens
+   at each surface so nested elements never multiply the user's scale. */
+:where(body, .remote-dialog, .thread, .chat-search, .composer, .preview-controls,
+  .input-context, .menu-controls, .dialog-pages, .reply-preview, .attachments,
+  .directory-panel, .recent-view > article) {
+  --text-11: calc(var(--text-base) * 11 / 16);
+  --text-12: calc(var(--text-base) * 12 / 16);
+  --text-13: calc(var(--text-base) * 13 / 16);
+  --text-14: calc(var(--text-base) * 14 / 16);
+  --text-15: calc(var(--text-base) * 15 / 16);
+  --text-17: calc(var(--text-base) * 17 / 16);
+  --text-18: calc(var(--text-base) * 18 / 16);
+  font-size: var(--text-base);
 }
 /* Pulling down in an app window can reload the page and discard drafts. */
 @media (display-mode: standalone) {
@@ -55,7 +81,7 @@ header {
   border-bottom: 1px solid var(--edge);
 }
 .brand {
-  font-size: 17px;
+  font-size: var(--text-17);
   font-weight: 700;
   letter-spacing: -0.035em;
 }
@@ -85,11 +111,11 @@ h2 {
   letter-spacing: -0.03em;
 }
 h1 {
-  font-size: 26px;
+  font-size: calc(var(--text-base) * 26 / 16);
   margin: 6px 0 18px;
 }
 h2 {
-  font-size: 17px;
+  font-size: var(--text-17);
   margin: 0;
 }
 p,
@@ -97,7 +123,7 @@ small {
   color: var(--muted);
 }
 small {
-  font-size: 13px;
+  font-size: var(--text-13);
 }
 button,
 input,
@@ -118,6 +144,14 @@ textarea {
   resize: none;
   border-color: var(--edge);
 }
+/* Keep touch editors readable even if the surrounding labels are small.
+   The composer measures its native editor with an in-flow mirror. */
+body input:not([type=checkbox],[type=radio],[type=range]),
+body textarea,
+body select,
+.composer .message-field {
+  font-size: max(16px, var(--text-base));
+}
 textarea {
   height: 88px;
 }
@@ -127,7 +161,7 @@ textarea {
 }
 button,
 summary {
-  font-size: 14px;
+  font-size: var(--text-14);
   font-weight: 550;
   cursor: pointer;
   /* The native touch flash can linger behind a newly opened sheet. */
@@ -196,7 +230,7 @@ h2[tabindex="-1"]:focus {
 }
 pre {
   white-space: pre-wrap;
-  font: 14px/1.5 ui-monospace, Consolas, monospace;
+  font: var(--text-14)/1.5 ui-monospace, Consolas, monospace;
   overflow-wrap: anywhere;
 }
 [role='alert'],
@@ -209,7 +243,7 @@ pre {
   justify-content: space-between;
   gap: 8px;
   padding: 4px 12px;
-  font-size: 14px;
+  font-size: var(--text-14);
   color: var(--text);
   background: var(--raised);
 }
@@ -260,7 +294,7 @@ pre {
   display: block;
   padding: 0;
   color: var(--muted);
-  font-size: 16px;
+  font-size: var(--text-base);
   background: transparent;
 }
 .chat-panel > article:not(.workspace-directory) > h2 {
@@ -350,7 +384,7 @@ pre {
 .enrollment b {
   display: block;
   margin: 20px auto;
-  font: 600 26px/1.4 ui-monospace, Consolas, monospace;
+  font: 600 calc(var(--text-base) * 26 / 16)/1.4 ui-monospace, Consolas, monospace;
   letter-spacing: 0.15em;
 }
 .enrollment p + button {
@@ -375,7 +409,7 @@ pre {
 }
 .paste-link p {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--text-14);
 }
 .device details button:first-of-type {
   margin-right: 6px;

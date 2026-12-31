@@ -13,6 +13,7 @@ mod tests;
 pub(super) struct Row {
     pub content: ThreadMessage,
     pub activity: Option<Activity>,
+    pub codex_image: bool,
     /// The phone may ask for the recorded input and result of this row.
     pub open: bool,
 }
@@ -153,6 +154,7 @@ impl Activity {
                 at: at.filter(|s| is_timestamp(s)),
             },
             activity: Some(self),
+            codex_image: false,
             open: false,
         }
     }
@@ -219,6 +221,40 @@ fn describe(row: &mut Row, block: &Value, codex: bool) {
     .and_then(|call| call.summary());
 }
 
+// Codex can replace an image-only paste with a numbered label. A label
+// alone is also ordinary typed text. Keep only the presence of the image
+// in this exact user record, never the temporary path or embedded data.
+fn image_only(body: &Value, index: usize) -> bool {
+    let Some(parts) = body["content"].as_array() else {
+        return false;
+    };
+    if index + 1 != parts.len() || parts.iter().any(hidden) {
+        return false;
+    }
+    let image = match &parts[..index] {
+        [image] => image,
+        [open, image, close]
+            if open["type"] == "input_text"
+                && open["text"].as_str().is_some_and(|s| {
+                    s.starts_with("<image name=") && s.contains("[Image #1]") && s.ends_with('>')
+                })
+                && close["type"] == "input_text"
+                && close["text"] == "</image>" =>
+        {
+            image
+        }
+        _ => return false,
+    };
+    image["type"] == "input_image"
+        && image["image_url"]
+            .as_str()
+            .and_then(|url| url.strip_prefix("data:image/"))
+            .and_then(|url| url.split_once(";base64,"))
+            .is_some_and(|(mime, data)| {
+                matches!(mime, "jpeg" | "png" | "webp" | "jpg") && !data.is_empty()
+            })
+}
+
 /// Activity is local to one parent record. Never join by proximity or mutate
 /// an earlier message when a later page arrives. The synthetic events are
 /// disjoint from the records accepted by the ordinary thread reader.
@@ -248,6 +284,10 @@ pub(super) fn messages(
                 row
             } else {
                 Row {
+                    codex_image: codex
+                        && content.role == Role::User
+                        && content.text == "[Image #1]"
+                        && image_only(body, index),
                     content,
                     activity: None,
                     open: false,

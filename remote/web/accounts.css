@@ -17,7 +17,7 @@
   border-bottom: 1px solid var(--edge);
 }
 .account-heading h2 {
-  font-size: 19px;
+  font-size: calc(var(--text-base) * 19 / 16);
   outline: none;
 }
 .account-heading button {
@@ -68,7 +68,7 @@
 .account-usage {
   display: grid;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--text-13);
   font-weight: 400;
   font-variant-numeric: tabular-nums;
   line-height: 1.65;
@@ -81,10 +81,10 @@
   color: var(--text);
 }
 .account-age {
-  font-size: 12px;
+  font-size: var(--text-12);
   margin-top: 3px;
 }
 .create-accounts .account-usage {
-  font-size: 12px;
+  font-size: var(--text-12);
   margin-top: 4px;
 }

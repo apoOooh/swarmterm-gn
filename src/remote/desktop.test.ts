@@ -1084,6 +1084,31 @@ test('an outstanding wait is repeated once per new connection until settled', as
   }
 })
 
+test('account events require the gateway capability and explicit opt-in, without profile IDs on the wire', async () => {
+  vi.stubGlobal('WebSocket', FakeSocket)
+  try {
+    native.save = JSON.stringify({ id: random(), token: random(), secret: random() })
+    await startRemote()
+    const ws = FakeSocket.latest
+    ws.onopen()
+    ws.onmessage({ data: '{"kind":"online","beats":true,"push":true,"alerts":1}' })
+    const detail = {event:'fiveWarn', from:80, to:91, account:random()}
+    expect(notifyPhone('account', 'local-only', detail, '')).toBe(false)
+    expect(ws.frames).toHaveLength(1)
+    ws.onmessage({ data: '{"kind":"accountAlerts","enabled":true}' })
+    expect(notifyPhone('account', 'local-only', detail, '')).toBe(true)
+    const alert = JSON.parse(ws.frames.at(-1)!)
+    expect(alert).toEqual({kind:'notify',type:'account',wait:expect.stringMatching(/^[a-f0-9]{64}$/), ...detail})
+    settlePhone('account', 'local-only')
+    expect(JSON.parse(ws.frames.at(-1)!)).toEqual({...alert,kind:'settled'})
+    ws.onmessage({ data: '{"kind":"accountAlerts","enabled":false}' })
+    expect(notifyPhone('account', 'local-only', detail, '')).toBe(false)
+  } finally {
+    await disable()
+    vi.unstubAllGlobals()
+  }
+})
+
 test('notifyPhone sends opaque references only to a gateway that offers push for a paired phone', async () => {
   vi.stubGlobal('WebSocket', FakeSocket)
   try {

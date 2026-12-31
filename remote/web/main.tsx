@@ -1,4 +1,4 @@
-import { SettingsButton } from './settings'
+import { SettingsButton, SettingsScope } from './settings'
 import { trail, useTraversal } from './navigation'
 import './style.css'
 import { createRoot } from 'react-dom/client'
@@ -54,7 +54,7 @@ function Home({ invitation, problem, stayHome }: { stayHome?: boolean; invitatio
   const auto = useRef(!problem && !stayHome)
   const revision = useRef(0)
   const destination = useRef(trail.current.pc ? trail.current : undefined)
-  const [incoming, receive] = useState<{ notice: string }>()
+  const [incoming, receive] = useState<{ notice?: string; alertAccount?: string; adminWait?: string }>()
 
   useUnsaved(!pc && !!(invite || posting))
 
@@ -279,15 +279,15 @@ function Home({ invitation, problem, stayHome }: { stayHome?: boolean; invitatio
   useEffect(() => {
     // A scanner can reuse an existing tab or app window, where hash navigation does not reload the app.
     function openChat(route: ReturnType<typeof fromNotification>) {
-      if (!route?.pc || !route.notice) return
+      if (!route?.pc || (!route.notice && !route.alertAccount && !route.adminWait)) return
       if (posting || (invite && (!pc || pendingPair(pc)))) return warn('Finish the current step before opening a chat.')
       if (expired && !pc) {
         remember(route)
         return signIn()
       }
-      const { pc: id, notice } = route
+      const { pc: id, notice, alertAccount, adminWait } = route
       const open = () => {
-        if (id === pc) return receive({ notice })
+        if (id === pc) return receive({ notice, alertAccount, adminWait })
         cancel('')
         trail.visit({ pc: id })
         trail.visit(route)
@@ -296,16 +296,16 @@ function Home({ invitation, problem, stayHome }: { stayHome?: boolean; invitatio
       if (!unsaved() && !document.querySelector('dialog[open]')) return open()
       scanned.cancel()
       scanned.ask({
-        title: 'Open the chat that needs input?', target: 'PC · ' + id.slice(0, 8),
+        title: adminWait ? 'View administrator requests?' : alertAccount ? 'View account usage?' : 'Open the chat that needs input?', target: 'PC · ' + id.slice(0, 8),
         detail: id === pc ? 'This closes open panels. Unfinished steps may be lost.' :
           'Switching PCs discards unsent drafts, files and unfinished steps.',
-        action: 'Open chat', dismiss: 'Stay here', accept: open,
+        action: adminWait ? 'View requests' : alertAccount ? 'View account' : 'Open chat', dismiss: 'Stay here', accept: open,
       })
     }
     function message(event: MessageEvent) {
       if (event.origin !== location.origin) return
-      if (event.data?.checkInput) {
-        event.ports[0]?.postMessage(pc === event.data.checkInput ? 'matching' : 'ready')
+      if (event.data?.checkInput || event.data?.checkAccount || event.data?.checkAdmin) {
+        event.ports[0]?.postMessage(pc === (event.data.checkAdmin ?? event.data.checkAccount ?? event.data.checkInput) ? 'matching' : 'ready')
         return
       }
       openChat(fromNotification(event.data?.input))
@@ -449,7 +449,7 @@ function Home({ invitation, problem, stayHome }: { stayHome?: boolean; invitatio
       <article>
         <div className="computer-heading">
           <h1>Your computers</h1>
-          <SettingsButton icon />
+          <SettingsScope><SettingsButton icon /></SettingsScope>
         </div>
         {posting === 'access' && <p role="status">Updating access…</p>}
         {!loaded && !error && <p>Checking connection…</p>}
@@ -557,7 +557,7 @@ function start() {
     const route = !problem && !invitation && (alert ?? (!hash && pending))
     trail.visit({})
     if (route && route.pc) {
-      if (route.target || route.notice || route.recentId) trail.visit({ pc: route.pc, saved: route.saved })
+      if (route.target || route.notice || route.alertAccount || route.adminWait || route.recentId) trail.visit({ pc: route.pc, saved: route.saved })
       trail.visit(route)
     }
     createRoot(root).render(<ResumeProvider><UpdateNotice /><InstallHint /><Home stayHome={!!route && !route.pc} invitation={invitation} problem={problem} /></ResumeProvider>)

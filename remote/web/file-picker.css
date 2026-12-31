@@ -84,7 +84,7 @@
   padding: 0;
   background: transparent;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--text-12);
 }
 @media (max-width: 640px) {
   .attachments [role='status'] span {

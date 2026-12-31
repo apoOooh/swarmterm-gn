@@ -1,5 +1,6 @@
 import { ReplyContext, ReplySource } from './reply'
-import { SettingsButton, SettingsPC } from './settings'
+import { AlertAccount } from './alert-account'
+import { SettingsButton, SettingsScope } from './settings'
 import { DrawingScope } from './annotate'
 import { canStageFiles } from './composer-files'
 import { Admin } from './admin'
@@ -8,7 +9,7 @@ import { Agents } from './agents'
 import { mediaInventory } from './media-read'
 import type { Reading } from './live-output'
 import { remember } from './return'
-import { showsNames, updateNames } from './notification-labels'
+import { rememberAccountLabels, showsAccountNames, showsNames, updateNames } from './notification-labels'
 import { enabledKinds, pushSupport, watchNotices } from './push'
 import { pruneReadings, readingKey, trail, useTraversal, type Route } from './navigation'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
@@ -59,7 +60,7 @@ function findPane(rows: Workspace[], target?: string) {
   return { w, p: w?.panes.find((x) => w.id + '/' + x.id === target) }
 }
 
-export function Session({ pc, leave, incoming }: { incoming?: { notice: string }; pc: string; leave: (message: string) => void }) {
+export function Session({ pc, leave, incoming }: { incoming?: { notice?: string; alertAccount?: string; adminWait?: string }; pc: string; leave: (message: string) => void }) {
   const ref = useRef<Client | null>(null)
   const noticeChecks = useRef<(ReturnType<typeof watchNotices> & { client: Client; revision: number }) | undefined>(undefined)
   const stopChecks = useCallback(() => {
@@ -72,16 +73,20 @@ export function Session({ pc, leave, incoming }: { incoming?: { notice: string }
     usePcConnection(pc, ref, { receive, disconnected, resetContent, notify: message => notify(message) })
   const [inventory, setInventory] = useState<Pick<Response,
     'workspaces' | 'launch' | 'note' | 'tasksAvailable' | 'taskControlAvailable' |
-    'settingsAvailable' | 'desktopVersion' | 'splitResumeAvailable' | 'admin'>>()
+    'settingsAvailable' | 'desktopVersion' | 'splitResumeAvailable' | 'admin' | 'alertAccounts' | 'adminWait'>>()
   const rows = inventory?.workspaces ?? []
   useEffect(() => {
     if (pushSupport() === 'ready' && Notification.permission === 'granted')
       void enabledKinds(pc).catch(() => {})
   }, [pc])
   const [labels, setLabels] = useState(false)
+  const [accountLabels, setAccountLabels] = useState(false)
   useEffect(() => {
     if (pushSupport() !== 'ready') return
-    const refresh = () => void showsNames(pc).then(setLabels).catch(() => setLabels(false))
+    const refresh = () => {
+      void showsNames(pc).then(setLabels).catch(() => setLabels(false))
+      void showsAccountNames(pc).then(setAccountLabels).catch(() => setAccountLabels(false))
+    }
     if (Notification.permission === 'granted') refresh()
     window.addEventListener('notification-labels', refresh)
     return () => window.removeEventListener('notification-labels', refresh)
@@ -89,6 +94,10 @@ export function Session({ pc, leave, incoming }: { incoming?: { notice: string }
   useEffect(() => {
     if (labels && inventory?.workspaces && Notification.permission === 'granted') updateNames(pc, inventory.workspaces)
   }, [pc, labels, inventory?.workspaces])
+  useEffect(() => {
+    if (accountLabels && inventory?.alertAccounts && Notification.permission === 'granted')
+      rememberAccountLabels(pc, inventory.alertAccounts)
+  }, [pc, accountLabels, inventory?.alertAccounts])
   const received = useRef<Workspace[]>(undefined)
   // Outlives the inventory, to say which pane a draft belongs to while signed out.
   const paneNames = useRef(new Map<string, string>())
@@ -165,7 +174,8 @@ export function Session({ pc, leave, incoming }: { incoming?: { notice: string }
   const lastReading = useRef<{ key: string; bookmark: { current?: Reading } }>(undefined)
   const [bookmark, setBookmark] = useState<{ current?: Reading }>({})
   const chats = useRef(new Map<string, ReturnType<typeof history.snapshot>>())
-  const pendingRoute = useRef(trail.current.notice || trail.current.recentId || trail.current.target || trail.current.recent || trail.current.saved ? trail.current : undefined)
+  const [alertId, showAccount] = useState<string>()
+  const pendingRoute = useRef(trail.current.adminWait || trail.current.alertAccount || trail.current.notice || trail.current.recentId || trail.current.target || trail.current.recent || trail.current.saved ? trail.current : undefined)
   const [agentTree, setAgentTree] = useState<AgentChoices>()
   const [restored, restoreView] = useState<Route>()
   function resetContent(resume = false) {
@@ -239,10 +249,10 @@ export function Session({ pc, leave, incoming }: { incoming?: { notice: string }
       }
       identity.current = p?.generation
       setInventory({
-        workspaces: rows, launch: r.launch, note: r.note, admin: r.admin,
+        workspaces: rows, launch: r.launch, note: r.note, admin: r.admin, adminWait: r.adminWait,
         tasksAvailable: r.tasksAvailable, taskControlAvailable: r.taskControlAvailable,
         settingsAvailable: r.settingsAvailable, desktopVersion: r.desktopVersion,
-        splitResumeAvailable: r.splitResumeAvailable,
+        splitResumeAvailable: r.splitResumeAvailable, alertAccounts: r.alertAccounts,
       })
     }
     if (r.target && r.target === current.current && r.generation === identity.current && watching.current) {
@@ -327,6 +337,21 @@ export function Session({ pc, leave, incoming }: { incoming?: { notice: string }
       pendingRoute.current = route
       return
     }
+    showAccount(route.alertAccount)
+    if (route.adminWait) {
+      // The approval UI always comes from the current authenticated PC.
+      // A stale link must never grant access or supply an approval handle.
+      if (trail.current.adminWait) trail.visit({ pc }, true)
+      notify(!inventory.admin?.request ? 'This administrator request is no longer pending.' :
+        inventory.adminWait && route.adminWait !== inventory.adminWait ?
+          'This administrator request ended. A different request is now pending.' :
+          'Review the current administrator request on this PC.')
+      return
+    }
+    if (route.alertAccount) {
+      if (trail.current.alertAccount) trail.visit({ pc }, true)
+      return
+    }
     if (route.notice) {
       const workspace = rows.find(row => !row.saved && row.panes.some(pane => pane.notice === route.notice))
       const pane = workspace?.panes.find(pane => pane.notice === route.notice)
@@ -385,8 +410,8 @@ export function Session({ pc, leave, incoming }: { incoming?: { notice: string }
       setAnswer(undefined)
       setAgentTree(undefined)
       menuUntil.current = 0
-      pendingRoute.current = { pc, notice: incoming.notice }
-      trail.visit(pendingRoute.current)
+      pendingRoute.current = { pc, ...incoming }
+      if (!incoming.alertAccount && !incoming.adminWait) trail.visit(pendingRoute.current)
     }
     if (!inventory || !ready || !pendingRoute.current) return
     const route = pendingRoute.current
@@ -717,21 +742,25 @@ export function Session({ pc, leave, incoming }: { incoming?: { notice: string }
           }}
         />
         {confirmation.dialog}
+      {alertId && <AlertAccount row={ready ? inventory?.alertAccounts?.find(a => a.id === alertId) : undefined}
+        close={() => showAccount(undefined)} />}
       </>
     )
   }
   const railLabel = railHidden ? 'Show workspace sidebar' : 'Hide workspace sidebar'
   return (
     <section ref={connectionPanel} className={'remote-connection' + (showRail ? ' split-view' : '')}>
-      <SettingsPC.Provider value={ready && inventory ? {
+      <SettingsScope key={surface} value={ready && inventory ? {
         client: inventory.settingsAvailable ? ref.current ?? undefined : undefined,
-        version: inventory.desktopVersion,
+        version: inventory.desktopVersion, pc, alertAccounts: inventory.alertAccounts,
       } : undefined}>
-      <DrawingScope key={surface} origin={inChat && !branch ? JSON.stringify([pc, target, p.generation]) : undefined}
+      <DrawingScope origin={inChat && !branch ? JSON.stringify([pc, target, p.generation]) : undefined}
         attach={inChat && !branch && canStageFiles(p) && !composer.sending && !draft.trimStart().startsWith('/')
           ? composer.attachMarked : undefined}>
       <input ref={composer.fileInput} type="file" hidden multiple onChange={e => finishSelection(e.currentTarget)} />
       {confirmation.dialog}
+      {alertId && <AlertAccount row={ready ? inventory?.alertAccounts?.find(a => a.id === alertId) : undefined}
+        close={() => showAccount(undefined)} />}
       {poolEdit && (
         <PoolDialog key={poolEdit.pool?.id ?? 'new'} {...poolEdit}
           options={ready ? inventory?.launch?.find(row => row.agent === 'claude-code') : undefined}
@@ -1013,7 +1042,7 @@ export function Session({ pc, leave, incoming }: { incoming?: { notice: string }
           </AgentLinks.Provider>
         )}
       </div>
-      </DrawingScope></SettingsPC.Provider>
+      </DrawingScope></SettingsScope>
     </section>
   )
 }

@@ -966,6 +966,15 @@ and simulate the prompt and the app window. In particular it is open whether the
 iPhone camera offers to copy the link, and whether notifications show the name and
 icon of SwarmTerm instead of the browser and the address.
 
+### Change text size on the phone
+
+In **Settings → General → Text size**, use the slider or minus and plus
+buttons to choose a base size from 14 to 24. Chat and Workspaces follow
+the app by default. Turn off **Follow app** for either area to set its own
+size. This changes the phone view only. **Reset text sizes** preserves
+timestamps, spacing and the other display choices. Existing Large and
+Larger preferences carry over as chat sizes 18 and 21.
+
 ### Get notifications on the phone
 
 On the phone open **Settings → Notifications** and turn on what you want:
@@ -974,6 +983,24 @@ On the phone open **Settings → Notifications** and turn on what you want:
   seconds after it appears, unless it was answered by then.
 - **An agent asks for administrator access.** For requests an agent makes
   for a server. Older desktops do not send any.
+
+On updated PCs and gateways, expand a group to select individual events.
+Keep **Other input needed** enabled for unfamiliar CLI prompts. Your
+existing waiting subscription starts with all input categories selected.
+
+- **Usage and limits** has separate five-hour and weekly warnings, limits
+  and reset notifications for Claude Code and Codex. Thresholds affect
+  alerts only. A fresh reading must confirm a reset. A quiet CLI may not
+  produce one immediately.
+- **Pool capacity** and **Switching and recovery** follow Claude Code
+  pools. An available account does not guarantee that work resumed.
+- **Account health** covers sign-in issues and supported Claude Code
+  billing and usage check failures. Unknown usage alone does not mean
+  sign-in failed.
+
+Account notifications are opt-in. You can exclude individual accounts.
+Tapping an account alert opens the associated chat or a read-only usage
+summary. Saving account names for the lock screen is optional.
 
 The browser asks for permission when you turn on the first one. **Send test**
 sends a real notification. With several PCs, choose the PC first. Each
@@ -985,10 +1012,11 @@ Updated PCs and phones show a short PC identifier by default. To see the last
 known workspace and chat names, enable **Save workspace and chat names** in
 Notifications. This saves names on the phone and can reveal them on the lock
 screen. A chat the phone has never seen shows only the PC identifier.
-Administrator requests, tests and older notifications open Remote without
-selecting a chat. Apart from
-**Send test**, nothing is sent while a phone is connected to the PC and shows the page, while the PC is offline, or
-before Windows sign-in. If you leave the page right after something came up and
+An administrator alert opens the associated PC for review. A tap never
+grants access. Tests and older notifications may open the main screen. Apart from
+**Send test**, a visible browser suppresses its own alerts. Other
+subscribed devices can still receive them. A disconnected PC cannot send
+alerts before it reconnects. If you leave the page right after something came up and
 have not answered it, the notification still follows.
 
 After you answer a question or an admin request, Remote can remove its
@@ -1350,6 +1378,10 @@ You can keep chatting until you open it.
    keeps its draft. Use **Wait for chat** to hold a separate message.
 3. When **Send all** appears, review your choices before tapping it.
    This submits the whole set to the CLI.
+
+Custom answers must fit in the CLI field so the PC can verify the full
+text before pressing Enter. If asked, shorten the answer or widen the
+terminal on the PC. Your draft stays in the form while you edit it.
 
 If the question changes on the PC, choose again. If delivery is uncertain,
 check **Live output** before taking another action. Remote never

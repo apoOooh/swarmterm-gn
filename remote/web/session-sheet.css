@@ -26,6 +26,8 @@
   text-align: left;
 }
 .session-toggle > span {
+  min-width: 0;
+  overflow: hidden;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -37,8 +39,11 @@
 }
 .session-quota {
   flex: none;
+  max-width: 65%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
+  font-size: var(--text-12);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--accent);
@@ -49,10 +54,10 @@
   text-overflow: ellipsis;
 }
 .session-toggle b {
-  font-size: 16px;
+  font-size: var(--text-base);
 }
 .session-toggle > span {
-  font-size: 12px;
+  font-size: var(--text-12);
   font-weight: 400;
   color: var(--muted);
 }
@@ -128,13 +133,13 @@
   min-height: 46px;
   gap: 10px;
   padding: 0 6px;
-  font-size: 14px;
+  font-size: var(--text-14);
 }
 .session-controls > button > svg {
   flex: none;
 }
 .session-controls > button > b {
-  white-space: nowrap;
+  overflow-wrap: anywhere;
   margin-right: auto;
   font-weight: 500;
   color: var(--text);
@@ -143,7 +148,7 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-size: 13px;
+  font-size: var(--text-13);
   color: var(--muted);
 }
 .session-controls > .pane-account .pane-account-status {
@@ -174,10 +179,10 @@
     padding-inline: 6px 3px;
     padding-bottom: 4px;
   }
-  .session-toggle b { font-size: 14px; }
-  .session-toggle > span { font-size: 11px; }
+  .session-toggle b { font-size: var(--text-14); }
+  .session-toggle > span { font-size: var(--text-11); }
   .session-workspace { display: none; }
-  .session-controls > button:not(.primary), .session-controls .sheet-media button { gap: 6px; font-size: 13px; }
+  .session-controls > button:not(.primary), .session-controls .sheet-media button { gap: 6px; font-size: var(--text-13); }
   .session-controls > .pane-account .account-prefix { display: none; }
 }
 .session-controls > button.pane-account:not(.primary) {
@@ -265,7 +270,7 @@
 }
 .session-controls > .agent-pill span {
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--text-13);
 }
 .session-controls > .model-button > span { color: var(--muted); }
 .session-controls > .model-button > svg:last-child,

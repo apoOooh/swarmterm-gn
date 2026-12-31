@@ -48,7 +48,7 @@
 }
 .drawer-heading h2 {
   margin-inline-end: auto;
-  font-size: 16px;
+  font-size: var(--text-base);
   overflow-wrap: anywhere;
 }
 .drawer-heading > button:not(.tasks-open) {
@@ -62,7 +62,7 @@
 .pane-drawer {
   container-type: inline-size;
 }
-@container (max-width: 325px) {
+@container (max-width: 325px) or (max-width: 19em) {
   .drawer-heading {
     gap: 4px;
     padding-inline: 8px;

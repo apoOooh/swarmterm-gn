@@ -1,9 +1,11 @@
+import { answerErrors } from './answer-text'
 import type { Delivery } from './protocol'
 
 // Only these fixed messages may cross the channel. IPC errors can include
 // command arguments, paths or terminal content and are never forwarded.
 // Preserve prefixes for phones predating the typed delivery outcome.
 const notices = {
+  ...answerErrors,
   questionUnverified: 'Could not confirm the answer. Selections may have changed. Check Live output before continuing.',
   busy: 'Not sent. Another delivery is in progress in this pane.',
   gone: 'Not sent. The pane changed or was closed. Reopen it and try again.',
@@ -65,7 +67,7 @@ export function deliveryOutcome(error: unknown): Delivery {
     case 'questionUnverified': case 'key': case 'uncleared': case 'submitted': case 'unseen': case 'hidden':
       return 'unknown'
     case 'busy': case 'gone': case 'inactive': case 'draft': case 'held': case 'unread':
-    case 'composing': case 'input': case 'stale': case 'late': case 'invalid': case 'codexPrompt':
+    case 'composing': case 'input': case 'stale': case 'late': case 'invalid': case 'answerInvalid': case 'answerLength': case 'codexPrompt':
     case 'slash': case 'files': case 'menu': case 'view': case 'request': case 'consent':
     case 'left': case 'pasteMode': case 'moved':
       return 'unsent'

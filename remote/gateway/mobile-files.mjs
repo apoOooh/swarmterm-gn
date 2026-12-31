@@ -400,6 +400,32 @@ export function registerFiles(mobile) {
     assert.deepEqual(writes(f), [])
   }, supported())
 
+  mobile('a confirmed Codex image keeps one preview and two checks, while a typed placeholder stays separate', async f => {
+    const { page } = f
+    const field = await open(f)
+    const handle = 'a'.repeat(64)
+    await pasteImage(field)
+    f.respond = q => q.op === 'attachment.upload' ? { handle } : { note: 'Sent to pane' }
+    await button(page, 'Send').tap()
+    const thread = page.locator('.thread')
+    await thread.getByLabel('Sent to pane').waitFor()
+    const anchor = { role: 'assistant', text: 'All tests passed.', key: '2' }
+    const image = { role: 'user', text: '[Image #1]', key: '3', at: new Date().toISOString() }
+    const push = (...rows) => f.push({ id: 'content', target: 'w/p', generation: 'g1',
+      page: { found: true, messages: [anchor, ...rows] } })
+    const typed = { ...image, at: new Date(Date.now() - 60000).toISOString() }
+    await push(typed)
+    await thread.getByText('[Image #1]', { exact: true }).waitFor()
+    assert.equal(await thread.getByLabel('In conversation').count(), 0)
+    await push(typed, { ...image, key: '4', codexImage: true, imageReceipt: handle })
+    await thread.getByLabel('In conversation').waitFor()
+    assert.equal(await thread.locator('.user[data-message^="outgoing-"]').count(), 0)
+    assert.equal(await thread.locator('.user img').count(), 1)
+    assert.equal(await thread.locator('.user[data-message="4"] img').count(), 1)
+    assert.equal(await thread.getByText('[Image #1]', { exact: true }).count(), 1)
+    assert.deepEqual(writes(f).map(q => q.op), ['attachment.upload', 'prompt.send'])
+  }, supported())
+
   mobile('an image-only receipt leaves the CLI queue without a matching transcript or resend', async f => {
     const { page } = f
     const field = await open(f)

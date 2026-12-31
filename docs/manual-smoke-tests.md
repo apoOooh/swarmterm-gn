@@ -13,6 +13,14 @@ GN's automated browser tests are headless and mock native IPC. The following
 platform checks require an intentional desktop launch and disposable test files.
 Do not mark them passed from the in-memory fixture alone.
 
+## Remote settings
+
+- [ ] Upgrade a phone with Larger chat text. Verify Chat starts at 21 and App at 16. Enable Follow app and check the sidebar, chat and preview at both slider limits. Rotate the phone, reopen the app and check that overrides persist.
+- [ ] Change text size while reading an older message, then while following the latest message. Check the visible message, draft and send controls at 200% zoom.
+- [ ] Pair two browsers with different notification choices. Save, reopen Settings and confirm the choices are independent. Verify that only the subscribed browser receives a question while both are in the background.
+- [ ] With test usage data, cross an enabled warning threshold twice in one window. Verify one alert, the correct account on tap and no change to pool rules. Confirm that a reset closes the warning while connected.
+- [ ] Disable notification labels and verify that a locked phone shows no workspace or account names. Check that opening an admin alert requires a separate approval.
+
 ## Remote Chat questions
 
 - [ ] In a paired Claude Code pane, keep a message draft and have the CLI

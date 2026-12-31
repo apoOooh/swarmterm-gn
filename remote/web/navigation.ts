@@ -27,6 +27,8 @@ export function pruneReadings<T>(rows: Workspace[], chats: Map<string, T>, live?
 export type Route = {
   pc?: string
   notice?: string
+  alertAccount?: string
+  adminWait?: string
   recentId?: string
   reloading?: boolean
   saved?: boolean

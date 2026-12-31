@@ -24,7 +24,7 @@
   text-align: right;
   white-space: normal;
   padding: 5px 6px;
-  font-size: 13px;
+  font-size: var(--text-13);
   color: var(--accent);
   background: transparent;
 }
@@ -38,7 +38,7 @@
     grid-template-columns: minmax(0, 1fr) auto auto;
   }
   .workspace-heading:has(.tasks-open, .tasks-upgrade) h1 {
-    font-size: 21px;
+    font-size: calc(var(--text-base) * 21 / 16);
   }
   .workspace-heading:has(.tasks-open, .tasks-upgrade) > span {
     grid-area: 2 / 1;
@@ -69,7 +69,7 @@
   color: var(--accent);
 }
 .tasks-header h2 {
-  font-size: 20px;
+  font-size: calc(var(--text-base) * 20 / 16);
   outline: none;
 }
 .tasks-header button {
@@ -86,7 +86,7 @@
 }
 .tasks-body p {
   margin: 8px 0;
-  font-size: 14px;
+  font-size: var(--text-14);
 }
 .tasks-issue {
   display: flex;
@@ -98,7 +98,7 @@
   flex: none;
 }
 .tasks-body h3 {
-  font-size: 15px;
+  font-size: var(--text-15);
   margin: 0 0 8px;
 }
 .tasks-body h3:not(:first-child) {
@@ -116,7 +116,7 @@
   gap: 6px;
   padding: 10px 12px;
   border-radius: 12px;
-  font-size: 14px;
+  font-size: var(--text-14);
   background: var(--raised);
 }
 .task-metric > span,
@@ -146,7 +146,7 @@
 }
 .task-counts {
   margin-top: 10px;
-  font-size: 14px;
+  font-size: var(--text-14);
   gap: 16px;
 }
 .tasks-body ul {
@@ -157,7 +157,7 @@
 .tasks-body li {
   padding: 10px 0;
   border-top: 1px solid var(--edge);
-  font-size: 14px;
+  font-size: var(--text-14);
 }
 .tasks-body li > div:first-child {
   color: var(--text);
@@ -172,7 +172,7 @@
   color: var(--accent);
 }
 .task-urgent {
-  font-size: 13px;
+  font-size: var(--text-13);
   color: var(--warn);
 }
 .tasks-timestamp {

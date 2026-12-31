@@ -3622,6 +3622,59 @@ test('phone files consume a complete upload once and send an attachment alone wi
   expect(mock.write).toHaveBeenCalledTimes(2)
 })
 
+test('only a new Codex image row on the same watch can claim the consumed upload handle', async () => {
+  clearPeerCatalogs()
+  mock.account = 'private-id'
+  mock.session = 'recorded'
+  request.generation = await generation()
+  const { handle } = await execute(uploadRequest(), connected)
+  phone.save.mockResolvedValueOnce('C:/private path/attachment.png')
+  const earlier = new Date(Date.now() - 3000).toISOString()
+  await execute({ ...request, text: '', attachments: [handle!] }, connected)
+  const at = new Date().toISOString()
+  const row = { role: 'user', text: '[Image #1]', key: 'new', at, codexImage: true }
+  const read = { ...request, op: 'thread.get' as const, text: undefined }
+  const cursor = { version: 'before-image' }
+  const page = async (rows: object[], watch = true) => {
+    mock.read.mockResolvedValueOnce(['version', { messages: rows, found: true, truncated: false }])
+    return (await execute(read, connected, watch ? cursor : undefined)).page!.messages
+  }
+  expect((await page([{ ...row, at: earlier }]))[0].imageReceipt).toBeUndefined()
+  expect(mock.read.mock.calls.at(-1)![3]).toBeUndefined()
+  expect((await page([row], false))[0].imageReceipt).toBeUndefined()
+  expect((await page([{ ...row, codexImage: undefined }]))[0].imageReceipt).toBeUndefined()
+  expect((await page([{ ...row }]))[0].imageReceipt).toBe(handle)
+  expect((await page([{ ...row, key: 'another' }]))[0].imageReceipt).toBeUndefined()
+})
+
+test.each(['typed', 'generation', 'peer', 'duplicate', 'expired', 'queued'])('cannot claim an image receipt after a change (%s)', async change => {
+  clearPeerCatalogs()
+  mock.account = 'private-id'
+  mock.session = 'recorded'
+  request.generation = await generation()
+  const { handle } = await execute(uploadRequest(), connected)
+  phone.save.mockResolvedValueOnce('C:/private path/attachment.png')
+  if (change === 'queued') {
+    queuedScreen('codex', '[Image #1]')
+    expect((await currentPane()).cliQueue).toBeDefined()
+    // A nonempty composer no longer exposes the prior queue.
+    mock.write.mockImplementationOnce(() => { mock.view = undefined })
+  }
+  await execute({ ...request, text: '', attachments: [handle!] }, connected)
+  const at = new Date().toISOString()
+  if (change === 'typed') typing.getState().noteInput('secret', 'a')
+  if (change === 'peer') clearPeerCatalogs({ keepSavedChats: true })
+  if (change === 'generation') mock.generation = 'run2'
+  const row = { role: 'user', key: 'one', text: '[Image #1]', at, codexImage: true }
+  const messages = change === 'duplicate' ? [row, { ...row, key: 'two' }] : [row]
+  mock.read.mockResolvedValueOnce(['version', { messages, found: true, truncated: false }])
+  const time = change === 'expired' ? vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 120000) : undefined
+  try {
+    const read = { ...request, generation: await generation(), op: 'thread.get' as const, text: undefined }
+    expect((await execute(read, connected, {})).page!.messages.every(m => !m.imageReceipt)).toBe(true)
+  } finally { time?.mockRestore() }
+})
+
 test('phone files reject malformed uploads, invalid references, blocked sends and slash mixing', async () => {
   clearPeerCatalogs()
   const q = uploadRequest()

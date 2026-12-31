@@ -19,7 +19,7 @@
   white-space: nowrap;
   text-overflow: ellipsis;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--text-13);
 }
 .answer-heading button {
   flex: none;
@@ -37,7 +37,7 @@
   border: 1px solid var(--edge);
   border-radius: 12px;
   background: var(--bg);
-  font-size: 13px;
+  font-size: var(--text-13);
   line-height: 1.4;
 }
 .manual-answer small {
@@ -127,13 +127,13 @@
   padding-block: 3px;
 }
 .short-viewport .login-code small {
-  font-size: 12px;
+  font-size: var(--text-12);
 }
 @media (min-width: 460px) {
   .short-viewport .manual-answer:has(.login-code) .answer-keys {
     grid-template-columns: repeat(8, minmax(44px, 1fr));
     gap: 3px;
-    font-size: 12px;
+    font-size: var(--text-12);
   }
   .short-viewport .manual-answer:has(.login-code) .answer-keys button {
     font-size: inherit;

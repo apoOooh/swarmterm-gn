@@ -34,7 +34,7 @@ export type MediaRef = {
 }
 export type MediaChunk = { mime: string; size: number; version: string; data: string }
 
-export type NoticeCheck = { pc: string; kind: 'waiting' | 'admin'; waits: string[] }
+export type NoticeCheck = { pc: string; kind: 'waiting' | 'admin' | 'account'; waits: string[] }
 export const MAX_NOTICE_CHECK = 64
 
 export type Request = {
@@ -284,6 +284,7 @@ export type QuestionForm = {
   total?: number
   all?: boolean
   other?: boolean
+  answerArea?: { columns: number; rows: number }
   notes?: boolean
 }
 export type QuestionAnswer = { ids: string[]; text?: string }
@@ -367,6 +368,10 @@ export type Activity =
 export type Message = {
   role: 'assistant' | 'user' | 'tool'
   text: string
+  /** One embedded Codex image accompanied only by its numbered placeholder. */
+  codexImage?: true
+  /** A consumed, single-use upload handle bound to this live watch row. */
+  imageReceipt?: string
   at?: string
   key: string
   media?: { start: number; end: number; id: string; item?: MediaRef }[]
@@ -415,7 +420,9 @@ export type RemoteTasks = {
 
 export type Response = {
   /** Presence advertises authenticated checks for displayed notifications. */
+  adminWait?: string
   noticesRevision?: number
+  alertAccounts?: { id: string; name: string; agent: string; usage?: RemoteUsage }[]
   settled?: NoticeCheck
   desktopVersion?: string
   splitResumeAvailable?: boolean

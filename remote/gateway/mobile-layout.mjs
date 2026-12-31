@@ -31,6 +31,30 @@ async function selectedVisible(page, selector, text) {
 // Measurements use real nested controls, including the scrollable phone panel.
 // An element fitting the document can still extend beyond its own scrollport.
 export function registerLayout(mobile) {
+  for (const hasTouch of [true, false]) {
+    mobile('collapsed workspace distinguishes selection from focus, touch ' + hasTouch, async ({ page }) => {
+      const activate = element => hasTouch ? element.tap() : element.click()
+      await activate(page.getByText('Remote access', { exact: true }))
+      await page.getByText('All tests passed.').waitFor()
+      await activate(button(page, 'Switch panes'))
+      const drawer = page.getByRole('dialog', { name: 'Switch panes' })
+      const toggle = drawer.locator('.workspace-head h2 button').first()
+      await activate(toggle)
+      const current = drawer.locator('.card[data-current]')
+      await current.waitFor()
+      if (!hasTouch) await toggle.hover()
+      assert.ok(await current.evaluate(card => {
+        const button = card.querySelector('h2 button')
+        const style = getComputedStyle(button)
+        return style.borderColor === 'rgba(0, 0, 0, 0)' &&
+          getComputedStyle(card).borderColor !== getComputedStyle(card.querySelector('.workspace-name')).color
+      }))
+      await toggle.press('Tab')
+      await page.keyboard.press('Shift+Tab')
+      assert.ok(await toggle.evaluate(el => el === document.activeElement && getComputedStyle(el).outlineStyle === 'solid'))
+    }, { hasTouch })
+  }
+
   mobile('chat timestamps default off, follow local time, survive reload and reset', async ({ page }) => {
     await open(page)
     const stamps = page.locator('.thread .message-time:visible')
@@ -94,7 +118,7 @@ export function registerLayout(mobile) {
     assert.deepEqual(await label.locator('span').allTextContents(), ['Web v' + version, 'Desktop unknown'])
     for (const [width, height] of [[555, 814], [320, 640], [280, 540], [844, 390]]) {
       await resize(page, width, height)
-      await page.locator('.rs-content').evaluate(el => { el.scrollTop = el.scrollHeight })
+      await page.getByRole('tabpanel', { name: 'General' }).evaluate(el => { el.scrollTop = el.scrollHeight })
       assert.equal(await heading.evaluate(el => getComputedStyle(el).outlineStyle), 'none')
       assert.ok(await label.evaluate(el => {
         const rect = el.getBoundingClientRect()

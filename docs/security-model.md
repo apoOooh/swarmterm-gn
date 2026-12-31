@@ -724,24 +724,30 @@ addresses, tokens, titles, paths or content.
 
 Optional and off until the user turns them on in a browser. The controls:
 
-- The PC sends the gateway `admin` or `waiting` and a random token per wait.
+- The PC sends the gateway `admin`, `waiting` or `account` and a random token per wait.
+  Filters and event categories are visible to the gateway. While account
+  alerts are enabled it receives an opaque account handle and can see the
+  previous and current usage percentages at warning crossings. The gateway
+  stores per-browser filters, including excluded handles and thresholds.
+  Account pushes require encryption keys. Error details stay on the PC.
   A waiting chat can also carry a random conversation reference. The gateway
   can correlate waits for the same conversation. It encrypts the PC ID,
   token and optional reference for the subscription using Web Push. The
   service sees a topic derived from this wait. Names, commands and questions
   are excluded. Neither reference grants command or read access.
   Only explicit opt-in permits a local IndexedDB lookup of previously seen
-  workspace and chat names for display on the lock screen.
+  workspace, chat and account names for display on the lock screen.
 - The worker displays every push. The paired page can close a displayed
   alert only after its current encrypted connection confirms that exact
   PC, kind and wait token have settled. The PC retains the last 1,024
   settlements in memory. An absent pane or a missing token proves nothing.
   A second question in the same chat has its own token and notification tag.
 - The gateway sends only to browsers that the PC's registered owner
-  subscribed for that PC, at most 20 subscriptions per PC, five messages at
-  once and then one a minute per kind. While a phone shows the page
-  nothing is sent, unless that phone hides or leaves within 40 seconds and the
-  PC has not reported that the matter is settled. **Send test** reaches only the browser that asks for it.
+  subscribed for that PC, with up to 30 subscriptions per PC. Each delivery
+  class is rate limited. A visible browser reports hashes of its subscription
+  endpoints. Other devices remain eligible. Older visible browsers can
+  suppress delivery for all devices. Unresolved requests held for a visible
+  phone can be sent when it leaves. **Send test** reaches only the browser that asks for it.
 - Endpoints must be HTTPS on the default port of a fixed list of push services
   (`remote/gateway/push.mjs`). Redirects are not followed and the
   answer is not read. The gateway cannot be made to contact another host.

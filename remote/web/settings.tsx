@@ -1,35 +1,34 @@
-import { createContext, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useId, useRef, useState, type ContextType, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Settings, X } from 'lucide-react'
+import { Minus, Plus, Settings, X } from 'lucide-react'
 import { version } from '../../package.json'
 import { grants, type TaskAccess } from '../../src/remote/task-access'
 import type { Request, Response } from '../../src/remote/protocol'
 import type { Client } from './client'
 import { useDialog } from './dialog'
+import { defaults, displayKey, readDisplay, textSizes } from './display-preferences'
+import { reflowText } from './text-layout'
 import { InstallCard } from './install-card'
 import { Notifications } from './notifications'
 import { useUnsaved } from './unsaved'
 import './settings.css'
 
-export const SettingsPC = createContext<{ client?: Client; version?: string } | undefined>(undefined)
-const key = 'swarmterm.display.v1'
-const defaults = { size: 'Default', compact: false, timestamps: false, motion: false, nowrap: false }
-let prefs = { ...defaults }
+export const SettingsPC = createContext<{
+  client?: Client; version?: string; pc?: string; alertAccounts?: Response['alertAccounts']
+} | undefined>(undefined)
+let prefs = defaults
+let storageFailed = false
 try {
-  const v = JSON.parse(localStorage.getItem(key) || '{}')
-  prefs = {
-    size: ['Default', 'Large', 'Larger'].includes(v.size) ? v.size : 'Default',
-    compact: v.compact === true,
-    timestamps: v.timestamps === true,
-    motion: v.motion === true,
-    nowrap: v.nowrap === true,
-  }
+  prefs = readDisplay(localStorage, () => { storageFailed = true })
 } catch {
-  /* Session only */
+  storageFailed = true
 }
 function apply() {
   const root = document.documentElement
-  root.dataset.reading = prefs.size
+  // Keep the browser's own text and zoom preferences in the calculation.
+  root.style.setProperty('--app-text', prefs.app / 16 + 'rem')
+  root.style.setProperty('--chat-text', (prefs.chat ?? prefs.app) / 16 + 'rem')
+  root.style.setProperty('--workspace-text', (prefs.workspaces ?? prefs.app) / 16 + 'rem')
   root.classList.toggle('compact-chat', prefs.compact)
   root.classList.toggle('chat-timestamps', prefs.timestamps)
   root.classList.toggle('less-motion', prefs.motion)
@@ -37,47 +36,84 @@ function apply() {
 }
 apply()
 
+function SizeControl({ label, value, change }: {
+  label: string
+  value: number
+  change: (size: number) => void
+}) {
+  return (
+    <div className="rs-range">
+      <button aria-label={'Decrease ' + label} disabled={value === textSizes.min} onClick={() => change(value - 1)}>
+        <Minus size={18} aria-hidden="true" />
+      </button>
+      <input type="range" min={textSizes.min} max={textSizes.max} step={1} value={value}
+        aria-label={label} onChange={event => change(event.currentTarget.valueAsNumber)} />
+      <button aria-label={'Increase ' + label} disabled={value === textSizes.max} onClick={() => change(value + 1)}>
+        <Plus size={18} aria-hidden="true" />
+      </button>
+    </div>
+  )
+}
+
 function Display() {
   const [v, set] = useState(prefs)
-  const [failed, warn] = useState(false)
   function save(next: typeof prefs) {
     prefs = next
-    apply()
+    reflowText(apply)
     set(next)
     try {
-      localStorage.setItem(key, JSON.stringify(next))
-      warn(false)
+      localStorage.setItem(displayKey, JSON.stringify(next))
+      storageFailed = false
     } catch {
-      warn(true)
+      storageFailed = true
     }
   }
   return (
-    <div className="rs-card">
-      <h3>This browser</h3>
-      <label>
-        Chat text size
-        <select value={v.size} onChange={(e) => save({ ...v, size: e.target.value })}>
-          {['Default', 'Large', 'Larger'].map((s) => (
-            <option key={s}>{s}</option>
-          ))}
-        </select>
-      </label>
-      {(
-        [
-          ['compact', 'Compact chat spacing'],
-          ['timestamps', 'Show message timestamps'],
-          ['motion', 'Reduce motion'],
-          ['nowrap', 'Scroll long live lines horizontally'],
-        ] as const
-      ).map(([field, label]) => (
-        <label key={field}>
-          {label}
-          <input type="checkbox" checked={v[field]} onChange={() => save({ ...v, [field]: !v[field] })} />
-        </label>
-      ))}
-      <button onClick={() => save({ ...defaults })}>Reset display preferences</button>
-      {failed && <p role="alert">Storage unavailable. Changes last until reload.</p>}
-    </div>
+    <>
+      <div className="rs-card rs-type">
+        <h3>Text size</h3>
+        <div className="rs-sample" aria-hidden="true">
+          <div>Release review <small>Codex · Working</small></div>
+          <div>The build is ready.</div>
+        </div>
+        <div className="rs-size-label">App text <output aria-label="App text size">{v.app}</output></div>
+        <SizeControl label="App text" value={v.app} change={app => save({ ...v, app })} />
+        {([['chat', 'Chat'], ['workspaces', 'Workspaces & sidebar']] as const).map(([field, label]) => (
+          <div className="rs-override" key={field}>
+            <div className="rs-size-label">{label} <output aria-label={label + ' text size'}>{v[field] ?? v.app}</output></div>
+            <label>
+              Follow app
+              <input type="checkbox" aria-label={'Follow app for ' + label} checked={v[field] === undefined}
+                onChange={e => save({ ...v, [field]: e.target.checked ? undefined : v.app })} />
+            </label>
+            {v[field] !== undefined && (
+              <SizeControl label={label + ' text'} value={v[field]} change={size => save({ ...v, [field]: size })} />
+            )}
+          </div>
+        ))}
+        <button onClick={() => save({ ...v, app: defaults.app, chat: undefined, workspaces: undefined })}>
+          Reset text sizes
+        </button>
+        {storageFailed && <p role="alert">Storage unavailable. Changes last until reload.</p>}
+      </div>
+      <div className="rs-card">
+        <h3>This browser</h3>
+        {(
+          [
+            ['compact', 'Compact chat spacing'],
+            ['timestamps', 'Show message timestamps'],
+            ['motion', 'Reduce motion'],
+            ['nowrap', 'Scroll long live lines horizontally'],
+          ] as const
+        ).map(([field, label]) => (
+          <label key={field}>
+            {label}
+            <input type="checkbox" checked={v[field]} onChange={() => save({ ...v, [field]: !v[field] })} />
+          </label>
+        ))}
+        <button onClick={() => save({ ...defaults })}>Reset display preferences</button>
+      </div>
+    </>
   )
 }
 
@@ -219,15 +255,16 @@ function Desktop({ client }: { client: Client }) {
   )
 }
 function Sheet({ trigger, close }: { trigger: HTMLButtonElement; close: () => void }) {
+  const [tab, select] = useState(0)
+  const id = useId()
   const pc = useContext(SettingsPC)
   const client = pc?.client
   const desktop = !pc ? 'offline' : typeof pc.version === 'string' && /^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(pc.version)
     ? 'v' + pc.version : 'unknown'
-  const ref = useDialog(trigger, 'h2')
+  const ref = useDialog(trigger, 'h2', '.rail-edge button, .pane-handle, .session-more')
   return (
     <dialog ref={ref} className="remote-dialog rs-dialog" aria-label="Settings"
       onCancel={event => {
-        // A portal still bubbles through the underlying drawer or sheet.
         event.stopPropagation()
         close()
       }}>
@@ -241,33 +278,59 @@ function Sheet({ trigger, close }: { trigger: HTMLButtonElement; close: () => vo
           <X size={20} />
         </button>
       </div>
-      <div className="rs-content">
+      <div className="rs-tabs" role="tablist" aria-label="Settings">
+        {['General', 'Notifications'].map((label, index) => (
+          <button key={label} role="tab" id={id + '-tab-' + index} aria-selected={tab === index}
+            tabIndex={tab === index ? 0 : -1} aria-controls={id + '-panel-' + index}
+            onClick={() => select(index)}
+            onKeyDown={event => {
+              const next = event.key === 'Home' ? 0 : event.key === 'End' ? 1 :
+                event.key === 'ArrowLeft' || event.key === 'ArrowRight' ? 1 - index : undefined
+              if (next === undefined) return
+              event.preventDefault()
+              select(next)
+              document.getElementById(id + '-tab-' + next)?.focus()
+            }}>{label}</button>
+        ))}
+      </div>
+      <div className="rs-content" role="tabpanel" tabIndex={0} hidden={tab !== 0}
+        id={id + '-panel-0'} aria-labelledby={id + '-tab-0'}>
         <Display />
         <InstallCard />
-        <Notifications />
         {client ? (
           <Desktop client={client} />
         ) : (
           <p>Connect to an updated SwarmTerm desktop to manage task permissions and Windows startup.</p>
         )}
       </div>
+      <div className="rs-content" role="tabpanel" tabIndex={0} hidden={tab !== 1}
+        id={id + '-panel-1'} aria-labelledby={id + '-tab-1'}>
+        <Notifications />
+      </div>
     </dialog>
   )
 }
-export function SettingsButton({ icon = false }: { icon?: boolean }) {
+const OpenSettings = createContext<((button: HTMLButtonElement) => void) | undefined>(undefined)
+
+// Rotating a tablet can replace the drawer with a rail. Keep the dialog
+// and its drafts alive above both layouts until the user closes it.
+export function SettingsScope({ value, children }: { value?: ContextType<typeof SettingsPC>; children: ReactNode }) {
   const [trigger, open] = useState<HTMLButtonElement>()
   return (
-    <>
-      <button
-        className="rs-open"
-        title="Settings"
-        aria-label="Settings"
-        onClick={(e) => open(e.currentTarget)}
-      >
-        <Settings size={19} aria-hidden="true" />
-        {!icon && <b>Settings</b>}
-      </button>
+    <SettingsPC.Provider value={value}>
+      <OpenSettings.Provider value={open}>{children}</OpenSettings.Provider>
       {trigger && createPortal(<Sheet trigger={trigger} close={() => open(undefined)} />, document.body)}
-    </>
+    </SettingsPC.Provider>
+  )
+}
+
+export function SettingsButton({ icon = false }: { icon?: boolean }) {
+  const open = useContext(OpenSettings)
+  return (
+    <button className="rs-open" title="Settings" aria-label="Settings" aria-haspopup="dialog"
+      onClick={e => open?.(e.currentTarget)}>
+      <Settings size={19} aria-hidden="true" />
+      {!icon && <b>Settings</b>}
+    </button>
   )
 }

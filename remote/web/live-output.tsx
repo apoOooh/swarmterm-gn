@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import type { Response } from '../../src/remote/protocol'
 import type { MenuInput } from './cli'
 import { ChoiceText, followScreen } from './live-screen'
+import { preserveReadingPosition } from './text-layout'
 
 export type Reading = { frozen: string; history: string[]; marker?: number; top: number }
 type Props = {
@@ -16,9 +17,36 @@ type Props = {
   press: (input: MenuInput, trigger: HTMLButtonElement, done?: () => void) => void
 }
 
+// A paused terminal page is one text node. Pin the first visible character
+// so wrapping and a new line height don't move the reader to another line.
+function visibleText(el: HTMLElement) {
+  const top = el.getBoundingClientRect().top
+  for (const page of el.querySelectorAll('pre.output')) {
+    const text = page.firstChild
+    const bounds = page.getBoundingClientRect()
+    if (!(text instanceof Text) || !text.length || bounds.bottom <= top) continue
+    if (bounds.top >= top) return
+    const range = document.createRange()
+    let start = 0, end = text.length - 1
+    const line = (index: number) => {
+      range.setStart(text, index)
+      range.setEnd(text, index + 1)
+      return range.getBoundingClientRect()
+    }
+    while (start < end) {
+      const mid = (start + end) >>> 1
+      if (line(mid).bottom <= top) start = mid + 1
+      else end = mid
+    }
+    const offset = line(start).top - top
+    return () => { el.scrollTop += line(start).top - el.getBoundingClientRect().top - offset }
+  }
+}
+
 export function LiveOutput({ bookmark, setReading, output, menu, boundary, read, pages, disabled, press }: Props) {
   const box = useRef<HTMLDivElement>(null)
   const followed = useRef(0)
+  const restored = useRef<number>(undefined)
   const [frozen, freeze] = useState(bookmark.current?.frozen)
   const [history, setHistory] = useState<string[]>(bookmark.current?.history ?? [])
   const [marker, setOffset] = useState(bookmark.current?.marker)
@@ -68,7 +96,20 @@ export function LiveOutput({ bookmark, setReading, output, menu, boundary, read,
     follow()
     const observer = new ResizeObserver(follow)
     observer.observe(el)
-    return () => observer.disconnect()
+    const stop = preserveReadingPosition(() => {
+      if (!reading) return follow
+      const restore = visibleText(el)
+      return () => {
+        restore?.()
+        // A shorter page can clamp directly to its end. Only a deliberate
+        // scroll or the Latest action should discard a paused snapshot.
+        restored.current = el.scrollTop
+      }
+    })
+    return () => {
+      observer.disconnect()
+      stop()
+    }
   }, [reading, output, menu])
 
   useLayoutEffect(() => {
@@ -118,6 +159,9 @@ export function LiveOutput({ bookmark, setReading, output, menu, boundary, read,
         }}
         onScroll={e => {
           const el = e.currentTarget
+          const previous = restored.current
+          restored.current = undefined
+          if (reading && previous === el.scrollTop) return
           const gap = el.scrollHeight - el.scrollTop - el.clientHeight
           if (!reading && gap > 8 && Math.abs(el.scrollTop - followed.current) > 1) { setOffset(boundary); freeze(output) }
           if (reading && !pending && gap <= 1 && el.scrollTop > 0) latest()

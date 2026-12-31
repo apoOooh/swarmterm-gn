@@ -1,6 +1,6 @@
 import type { QuestionScreen, SubmittedQuestion } from '@/lib/question-screen'
 import { sanitizePromptText } from '@/lib/prompt-sanitize'
-import { canReadBack } from '@/lib/remote-input'
+import { answerTextIssue } from './answer-text'
 import {
   getQuestionResult, getQuestionScreen, getRemoteQuestions, getTerminalAgentId,
   getTerminalDraftInfo, getTerminalSpawnId, getTerminalStatus,
@@ -102,6 +102,13 @@ function key(tid: string, generation: string, action: string | undefined, screen
     typing().lastKeyAt[tid], screen.cols, screen.context, screen.view])
 }
 
+// Codex 0.180 async_questions/input.rs and layout.rs allow up to eight
+// inline rows, including Other. Retain the existing four-row safety budget
+// for the other editors. Recompute from the live pane, never phone input.
+function answerArea(screen: QuestionScreen) {
+  return { columns: Math.max(0, screen.cols - 10), rows: screen.async ? 8 : 4 }
+}
+
 export function questionForm(tid: string, generation: string, action?: string): QuestionForm | undefined {
   // Reads can race a preflight. Hide its controls without revoking the
   // capability the reserved delivery is about to revalidate and consume.
@@ -124,11 +131,12 @@ export function questionForm(tid: string, generation: string, action?: string): 
   const current = key(tid, generation, action, screen)
   let entry = offers.get(tid)
   if (entry?.key !== current) offers.set(tid, entry = { token: random(), key: current })
-  return { ...screen.form, token: entry.token }
+  const editable = screen.form.mode === 'text' || screen.form.other || screen.form.notes
+  return { ...screen.form, ...(editable ? { answerArea: answerArea(screen) } : {}), token: entry.token }
 }
 
 function answerFor(q: Request, screen: QuestionScreen): QuestionAnswer {
-  const { form, cols, context } = screen
+  const { form } = screen
   if (q.op === 'question.open') {
     if (form.mode !== 'opener' || q.answer !== undefined || q.confirmed !== undefined) stopDelivery('request')
     return { ids: [], text: undefined }
@@ -141,10 +149,9 @@ function answerFor(q: Request, screen: QuestionScreen): QuestionAnswer {
   if (ids.length > form.options.length || new Set(ids).size !== ids.length ||
       ids.some(id => !form.options.some(o => o.id === id))) stopDelivery('request')
   if (text !== undefined) {
-    if (typeof text !== 'string' || !text || text.length > 1000 ||
-        /^(?:Type your answer|Other(?: \(write an answer\))?|Type something else\.?|Add notes)$/i.test(text) || sanitizePromptText(text) !== text ||
-        /[\p{Cc}\p{Cs}]/u.test(text) || !canReadBack({ input: 'answer', cols, context, steps: 0 }, text))
-      stopDelivery('invalid')
+    if (typeof text !== 'string' || sanitizePromptText(text) !== text) stopDelivery('answerInvalid')
+    const issue = answerTextIssue(text, answerArea(screen))
+    if (issue) stopDelivery(issue)
   }
   switch (form.mode) {
     case 'single':

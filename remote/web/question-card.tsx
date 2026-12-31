@@ -1,5 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react'
 import type { PaneCommand, QuestionForm } from '../../src/remote/protocol'
+import { answerErrors, answerTextIssue } from '../../src/remote/answer-text'
 import { agentName } from './agent'
 import './question-card.css'
 
@@ -40,7 +41,8 @@ export function QuestionCard({ form, agent, disabled, act, openLive }: Props) {
   const text = entries.get(picked[0]) ?? ''
   const needsText = other || mode === 'text'
   const showText = needsText || (form.notes && !!picked.length)
-  const ready = review || opener || (needsText ? !!text.trim() : edited && !!picked.length)
+  const issue = showText && text.trim() ? answerTextIssue(text.trim(), form.answerArea) : undefined
+  const ready = !issue && (review || opener || (needsText ? !!text.trim() : edited && !!picked.length))
   const all = review || form.all
 
   function choose(id: string) {
@@ -85,8 +87,9 @@ export function QuestionCard({ form, agent, disabled, act, openLive }: Props) {
             }} />Write another answer
           </label>}
           {showText && <input type="text" aria-label={needsText ? 'Your answer' : 'Optional notes'}
-            placeholder={needsText ? 'Your answer' : 'Optional notes'} autoComplete="off" maxLength={1000}
+            placeholder={needsText ? 'Your answer' : 'Optional notes'} autoComplete="off" aria-invalid={!!issue} aria-describedby={issue ? group + '-issue' : undefined}
             dir="auto" value={text} onChange={e => setEntries(new Map(entries).set(picked[0], e.currentTarget.value))} />}
+          {issue && <small id={group + '-issue'} role="alert">{answerErrors[issue]}</small>}
           {multiple && !edited && !!picked.length &&
             <button type="button" onClick={() => setEdited(true)}>Keep checked choices</button>}
           {all && !review && <small>This sends all your answers.</small>}
