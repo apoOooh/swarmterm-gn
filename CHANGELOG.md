@@ -2,29 +2,30 @@
 
 ## [Unreleased]
 
-### Remote settings
+## [1.37.8] - 2026-12-31
 
-- Phone alerts now say what tapping will open when a chat or account name
-  is hidden or unavailable. The paired PC identifier stays off the lock screen.
-- Collapsing the current workspace now highlights its name without leaving
-  a double border after a tap. Keyboard focus remains visible.
-- General and Notifications now have separate tabs. Adjust app text with a
-  slider or step buttons. Chat and the workspace list can follow the app
-  or use independent sizes. Existing larger chat sizes carry over.
-- Choose which questions, approvals and other input requests reach each
-  phone. Opt into usage warnings, limit resets, account health and Claude
-  Code pool events. Warning thresholds do not change automatic switching.
-- Open the affected chat or review account usage from an alert. Updated
-  visible browsers suppress their own notifications while other devices
-  can still receive them.
+Changes since the last published release, 1.37.6, including local build 1.37.7.
+
+### Remote settings and layout
+
+- Settings now has separate General and Notifications tabs. Adjust text from 14 to 24 with a slider or step buttons and preview the result. Chat and Workspaces can follow the app size or use independent sizes. Existing larger chat sizes carry over.
+- Changing text size keeps the message or workspace you were reading in view. Settings stays open when rotating between drawer and sidebar layouts.
+- Collapsing the current workspace highlights its name without leaving a double border after a tap. Keyboard focus remains visible.
+
+### Phone notifications
+
+- Choose which questions, permissions, plan approvals, account transfer prompts, continuation prompts and other input requests reach each phone. Existing input subscriptions keep all categories enabled.
+- Opt into five-hour and weekly warnings, limits and resets for Claude Code and Codex. Set warning levels and exclude individual accounts without changing automatic switching.
+- Follow Claude Code pool capacity, switching and recovery. Account health alerts cover sign-in problems and supported Claude Code billing and usage check failures.
+- Open the affected chat or a read-only account summary from an alert. Administrator requests open for review and still require approval. An active browser suppresses its own alerts while other subscribed devices can receive them.
+- Choose separately whether chat and account names can appear on the lock screen. When a name is hidden or unavailable, the alert explains what tapping opens without showing a PC identifier.
+
+The new notification controls require an updated Remote gateway, phone app and desktop. Existing gateways keep the basic controls.
 
 ### Remote chat
 
-- Codex now accepts longer custom answers in narrow side questions. The
-  form checks how text wraps before sending and explains when to shorten
-  the answer or widen the terminal. Wrapped numbered lines stay part of the answer.
-- An image sent without a caption can now show two checks when Codex saves
-  it in the conversation. A typed image placeholder alone cannot confirm delivery.
+- Codex now accepts longer custom answers in narrow side questions. The form checks how text wraps before sending and explains when to shorten the answer or widen the terminal. Wrapped numbered lines stay part of the answer.
+- An image sent without a caption can now show two checks when Codex saves it in the conversation. A typed image placeholder alone cannot confirm delivery.
 
 ## [1.37.6] - 2026-12-30
 
