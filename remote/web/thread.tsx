@@ -64,7 +64,7 @@ type Props = {
   history: ReturnType<typeof useHistory>
   children?: ReactNode
 }
-type Anchor = { node: Element; top: number }
+type Anchor = { node: Element; top: number; height?: number }
 type Snapshot = { visible: Anchor | null; focused: Element | null }
 
 // Measure at commit time, after any scrolling during the read but before
@@ -97,7 +97,8 @@ function anchor(el: HTMLElement): Anchor | null {
         node = entry
       }
     }
-    return { node, top: node.getBoundingClientRect().top - top }
+    const rect = node.getBoundingClientRect()
+    return { node, top: rect.top - top, height: rect.height }
   }
   return null
 }
@@ -241,7 +242,7 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
       }
     }
   }
-  private restore({ node, top }: Anchor, reflow = false) {
+  private restore({ node, top, height }: Anchor, reflow = false) {
     const el = this.scroll.current!
     if (!el.contains(node)) {
       const replacement = this.findAnchor(locationOf(node))
@@ -249,9 +250,10 @@ export class Thread extends Component<Props, { away: boolean }, Snapshot | null>
       node = replacement
     }
     const rect = node.getBoundingClientRect()
-    // At a wider width, the same negative offset could hide an entire
-    // formerly long message. Keep at least one line visible.
-    const offset = reflow ? Math.max(top, Math.min(0, 24 - rect.height)) : top
+    // Preserve the exact reading offset when leaving search. Only clamp
+    // if reflow shortened the row or its previous height is unavailable.
+    const shrank = height === undefined || rect.height < height
+    const offset = reflow && shrank ? Math.max(top, Math.min(0, 24 - rect.height)) : top
     el.scrollTop += rect.top - el.getBoundingClientRect().top - offset
     this.lastTop = el.scrollTop
   }

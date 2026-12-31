@@ -24,6 +24,7 @@ The new notification controls require an updated Remote gateway, phone app and d
 
 ### Remote chat
 
+- Leaving chat search restores the reading position in Codex and Claude Code. Delivery checkmarks stay right-aligned with a full-size tap target on narrow screens.
 - Codex now accepts longer custom answers in narrow side questions. The form checks how text wraps before sending and explains when to shorten the answer or widen the terminal. Wrapped numbered lines stay part of the answer.
 - An image sent without a caption can now show two checks when Codex saves it in the conversation. A typed image placeholder alone cannot confirm delivery.
 
