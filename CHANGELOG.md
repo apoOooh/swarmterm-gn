@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.37.11] - 2026-12-31
+
 ### Accounts
 
 - A Claude Code conversation can change account again after the agent has worked in another folder. Such a conversation, copied by an earlier switch, was refused with "Cannot verify the conversation and working folder" every time.
