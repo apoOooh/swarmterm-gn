@@ -645,7 +645,7 @@ pushTest('waiting and admin wait tokens go only in encrypted payloads', async f 
 test('the service worker shows a fixed text and opens only its own page', async () => {
   const source = readFileSync(new URL('../web/public/sw.js', import.meta.url), 'utf8')
   assert.doesNotMatch(source, /caches|importScripts|'fetch'/)
-  function worker(kind, pages = []) {
+  function worker(kind, pages = [], indexedDB) {
     const handlers = {}, shown = [], opened = []
     const self = {
       registration: {
@@ -655,7 +655,7 @@ test('the service worker shows a fixed text and opens only its own page', async 
       clients: { matchAll: async () => pages, openWindow: async (url) => void opened.push(url) },
       addEventListener: (name, run) => { handlers[name] = run },
     }
-    vm.runInNewContext(source, { self, URL, MessageChannel, setTimeout, clearTimeout })
+    vm.runInNewContext(source, { self, URL, MessageChannel, setTimeout, clearTimeout, indexedDB })
     const fire = async (name, event = {}) => {
       let done
       handlers[name]({ ...event, waitUntil: (promise) => { done = promise } })
@@ -667,7 +667,7 @@ test('the service worker shows a fixed text and opens only its own page', async 
   const event = { pc: random(), wait: random(), event: 'fiveWarn', account: random(), to: 93, text: 'private' }
   await account.fire('push', { data: { json: () => event } })
   assert.equal(account.shown[0].title, 'Five-hour usage warning')
-  assert.match(account.shown[0].body, /^93% used/)
+  assert.equal(account.shown[0].body, '93% used · Tap to view account details.')
   assert.equal(JSON.stringify(account.shown).includes('private'), false)
   assert.equal(account.shown[0].tag, 'account:' + event.pc + ':' + event.account + ':five')
   await account.fire('notificationclick', { notification: { close() {}, data: account.shown[0].data } })
@@ -682,6 +682,7 @@ test('the service worker shows a fixed text and opens only its own page', async 
   await account.fire('push', { data: { json: () => ({ ...event, event: 'continueFailed', notice: pane }) } })
   await account.fire('notificationclick', { notification: { close() {}, data: account.shown[1].data } })
   assert.equal(account.opened[1], '/#input=' + event.pc + '.' + pane)
+  assert.equal(account.shown[1].body, 'Tap to open the chat.')
   const replacement = random()
   await account.fire('push', { data: { json: () => ({ ...event, event: 'fiveLimit', wait: replacement }) } })
   await account.fire('push', { data: { json: () => ({ ...event, event: 'weekLimit', wait: random() }) } })
@@ -711,6 +712,20 @@ test('the service worker shows a fixed text and opens only its own page', async 
   const input = '#input=' + data.pc + '.' + data.notice
   await waiting.fire('push', { data: { json: () => data } })
   assert.equal(waiting.shown[1].tag, data.notice)
+  assert.equal(waiting.shown[1].body, 'Tap to open the chat.')
+  const named = worker('waiting', [], {
+    open() {
+      const row = { result: { [data.notice]: 'Workspace · Session' } }
+      const store = { get(pc) { assert.equal(pc, data.pc); return row } }
+      const db = { result: { transaction: () => ({ objectStore: () => store }), close() {} } }
+      queueMicrotask(() => { db.onsuccess(); row.onsuccess() })
+      return db
+    },
+  })
+  await named.fire('push', { data: { json: () => data } })
+  assert.equal(named.shown[0].body, 'Workspace · Session')
+  await named.fire('push', { data: { json: () => ({ ...data, notice: random() }) } })
+  assert.equal(named.shown[1].body, 'Tap to open the chat.')
   const tap = { notification: { close() {}, data: waiting.shown[1].data } }
   await waiting.fire('notificationclick', tap)
   assert.deepEqual(waiting.opened, ['/' + input])
@@ -735,7 +750,7 @@ test('the service worker shows a fixed text and opens only its own page', async 
     assert.deepEqual({ ...live.shown[0].data }, {
       pc: data.pc, wait, ...(kind === 'waiting' && { notice: data.notice }),
     })
-    assert.equal(live.shown[0].body.includes('open chat'), kind === 'waiting')
+    assert.equal(live.shown[0].body.includes('open the chat'), kind === 'waiting')
     await live.fire('push', { data: { json: () => ({ pc: data.pc, wait: 'invalid' }) } })
     assert.equal(live.shown.length, 3)
     assert.equal(live.shown[2].tag, kind)

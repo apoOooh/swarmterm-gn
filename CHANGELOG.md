@@ -4,6 +4,8 @@
 
 ### Remote settings
 
+- Phone alerts now say what tapping will open when a chat or account name
+  is hidden or unavailable. The paired PC identifier stays off the lock screen.
 - Collapsing the current workspace now highlights its name without leaving
   a double border after a tap. Keyboard focus remains visible.
 - General and Notifications now have separate tabs. Adjust app text with a

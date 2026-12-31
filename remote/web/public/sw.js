@@ -65,9 +65,9 @@ self.addEventListener('push', (event) => {
     const detail = titles[kind]?.[payload?.event]
     const warning = kind === 'account' && ['fiveWarn', 'weekWarn'].includes(payload?.event) &&
       Number.isInteger(payload.to) && payload.to > 0 && payload.to <= 100
-    const summary = target && 'PC · ' + target.pc.slice(0, 8) + (target.notice ? ' · Tap to open chat' : ' · Tap for details')
+    const summary = target?.notice ? 'Tap to open the chat.' : target?.account ? 'Tap to view account details.' : body
     await self.registration.showNotification(typeof detail === 'string' ? detail : title, {
-      body: (warning ? payload.to + '% used · ' : '') + (source || summary || body),
+      body: (warning ? payload.to + '% used · ' : '') + (source || summary),
       tag: quota ? 'account:' + data.pc + ':' + quota.account + ':' + quota.window :
         wait ? kind + ':' + data.pc + ':' + data.wait : target?.notice ?? kind,
       data, renotify: kind === 'admin' || !!data,
