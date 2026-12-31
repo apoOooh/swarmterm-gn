@@ -181,6 +181,11 @@ percentages and reset times to Swarmterm over the local loopback connection
 the status line uses. Not loaded in the Corp edition, with
 `DisableAccountPool` or with `DisableMcp`.
 
+After an app restart Swarmterm reads Claude Code's own live record
+(`sessions/<pid>.json` in the profile folder) of a pane that kept running, to
+learn which conversation it has open. It uses the session id only, and the
+process id and start time to check it. Nothing from it is sent anywhere.
+
 The status line template, colour scheme and vibrance are kept in
 `statusline.json` in the app data folder. For Codex, Swarmterm remembers which
 `[tui] status_line` values it wrote and what was there before, per Codex

@@ -756,6 +756,33 @@ mod tests {
     }
 
     #[test]
+    fn transfer_accepts_a_conversation_that_starts_in_another_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let (a, b) = (root.path().join("a"), root.path().join("b"));
+        let src = a.join(format!("projects/C--x/{ID}.jsonl"));
+        let away = claude().replace("C:/x", "C:/x/repo");
+        // A copy or compaction starts wherever the agent had moved to.
+        for body in [
+            format!("{away}{}", claude()),
+            format!("{away}{}{away}", claude()),
+        ] {
+            write(&src, &body);
+            assert_eq!(transfer("claude-code", ID, &a, &b), Ok(true));
+            fs::remove_dir_all(&b).unwrap();
+        }
+        // Without a single turn in the pane's folder nothing tells it from a
+        // folder that shares its slug.
+        for body in [away.clone(), claude().replace("C:/x", "C:.x").repeat(2)] {
+            write(&src, &body);
+            assert!(transfer("claude-code", ID, &a, &b).is_err());
+            assert!(!b.exists());
+        }
+        // Every turn still has to belong to this conversation.
+        write(&src, &format!("{}{}", claude(), away.replace(ID, "other")));
+        assert!(transfer("claude-code", ID, &a, &b).is_err());
+    }
+
+    #[test]
     fn transfer_between_shared_codex_homes_needs_a_rollout() {
         let root = tempfile::tempdir().unwrap();
         let a = root.path().join("a");

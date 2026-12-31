@@ -127,6 +127,50 @@ for (const source of ['account', 'pool'] as const) for (const turn of [false, tr
   })
 }
 
+test('a Claude pane that outlived an app restart keeps its pool and switches without another message', async ({ page }) => {
+  await page.goto('/tests/fixtures/app.html?welcome=1')
+  await expect(page.getByRole('heading', { name: 'Compose' })).toBeVisible()
+  const sessionId = '11111111-2222-4333-8444-555555555555'
+  await page.evaluate(async sessionId => {
+    const f = (window as any).fixture
+    f.accounts.push({ id: 'claude-a', name: 'Alpha', agentId: 'claude-code', configDir: '/accounts/a' }, { id: 'claude-b', name: 'Beta', agentId: 'claude-code', configDir: '/accounts/b' })
+    await f.useAgentAccountsStore.getState().refresh()
+    f.pools.push({ id: 'pool', name: 'Team pool', provider: 'claude-code', members: ['claude-b', 'claude-a'], threshold: 90, whenExhausted: 'resume' },
+      { id: 'other', name: 'Other pool', provider: 'claude-code', members: ['claude-a'], threshold: 90, whenExhausted: 'resume' })
+    await f.useAccountPoolStore.getState().refresh()
+    const leaf = { type: 'leaf', agentId: 'claude-code', shellId: 'default', cwd: '/project', accountId: 'claude-b', poolId: 'pool', sessionId, terminalId: 'survivor' }
+    // Started with another conversation than the one that is open by now.
+    f.useAppStore.getState().restoreWorkspace({ id: 'saved', name: 'Back', cwd: '/project', layout: leaf, worktreeMode: false, updatedAt: 1 },
+      () => ({ terminalId: 'survivor', agentId: 'claude-code', cwd: '/project', accountId: 'claude-b', sessionId: '99999999-2222-4333-8444-555555555555' }))
+  }, sessionId)
+  const leaf = () => page.evaluate(() => (window as any).fixture.useAppStore.getState().workspaces[0].layout)
+  await expect.poll(() => page.evaluate(() => (window as any).fixture.counters.spawns.length)).toBe(1)
+  expect(await leaf()).toMatchObject({ unverifiedSession: true, poolId: 'pool' })
+  // Too early: both picks are refused, and neither costs the pane its pool.
+  for (const name of ['Alpha', 'Other pool']) {
+    await page.getByRole('button', { name: /^Account: / }).last().click()
+    await page.getByRole('menuitem', { name, exact: true }).click()
+    await expect.poll(() => page.evaluate(() => Object.keys((window as any).fixture.usePendingSwitchStore.getState().error))).toEqual(['survivor'])
+    await page.evaluate(() => (window as any).fixture.usePendingSwitchStore.getState().dismissError('survivor'))
+    expect(await leaf()).toMatchObject({ accountId: 'claude-b', poolId: 'pool' })
+  }
+  await page.evaluate(async sessionId => {
+    const f = (window as any).fixture
+    f.liveSession = f.transcript = sessionId
+    await f.emit('agent:hook', { terminalId: 'survivor', signal: 'idle', atMs: Date.now() })
+  }, sessionId)
+  await expect.poll(async () => (await leaf()).sessionId, { timeout: 15_000 }).toBe(sessionId)
+  expect(await leaf()).toMatchObject({ poolId: 'pool' })
+  await expect.poll(() => page.evaluate(() => {
+    const state = (window as any).fixture.useAgentStateStore.getState().byId.survivor
+    return state?.state === 'idle' && Date.now() - state.sinceMs > 1_600
+  }), { timeout: 15_000 }).toBe(true)
+  await page.getByRole('button', { name: /^Account: / }).last().click()
+  await page.getByRole('menuitem', { name: 'Alpha', exact: true }).click()
+  await expect.poll(async () => (await leaf()).accountId, { timeout: 15_000 }).toBe('claude-a')
+  expect((await leaf()).resumeSessionId).toBe(sessionId)
+})
+
 test('removed account restores fresh with warning and retains no wrong-account session', async ({ page }) => {
   await page.goto('/tests/fixtures/app.html?welcome=1')
   await expect(page.getByRole('heading', { name: 'Compose' })).toBeVisible()

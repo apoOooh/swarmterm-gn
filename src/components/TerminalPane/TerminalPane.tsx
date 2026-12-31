@@ -460,7 +460,8 @@ export function TerminalPane({
         onAccountChange={accountId => {
           // A fixed account leaves the pool (user decision 2026-12-11);
           // moving inside the pool is the menu's "Switch now".
-          if (leaf.poolId !== undefined) useAppStore.getState().setPanePool(leafId, undefined)
+          // The switch of an unproven pane is refused: keep its pool then.
+          if (leaf.poolId !== undefined && (!leaf.unverifiedSession || accountId === leaf.accountId)) useAppStore.getState().setPanePool(leafId, undefined)
           requestAccountSwitch(terminalId, accountId)
         }}
         terminalId={terminalId}
@@ -468,7 +469,9 @@ export function TerminalPane({
         onPoolChange={poolId => {
           const joined = useAppStore.getState().setPanePool(leafId, poolId)
           if (joined.joined && joined.switchTo) requestAccountSwitch(terminalId, joined.switchTo.accountId, undefined, poolId)
-          if (!joined.joined) usePendingSwitchStore.getState().showError(terminalId, 'Cannot join this pool. Check availability and any queued account switch.')
+          if (!joined.joined) usePendingSwitchStore.getState().showError(terminalId, leaf.unverifiedSession
+            ? 'Wait for the running agent to report its current conversation before switching accounts.'
+            : 'Cannot join this pool. Check availability and any queued account switch.')
         }}
         pendingSwitch={pendingSwitchView}
         onCancelSwitch={() => cancelAccountSwitch(terminalId)}

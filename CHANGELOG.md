@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Accounts
+
+- A Claude Code conversation can change account again after the agent has worked in another folder. Such a conversation, copied by an earlier switch, was refused with "Cannot verify the conversation and working folder" every time.
+- After Swarmterm restarts, a running Claude Code pane stays in its account pool, and its account can be changed without sending a message first. Swarmterm reads which conversation is open from Claude Code's own live record. With an older Claude Code, and for Codex, a new message is still needed.
+- The request to wrap up before a pool switch is sent in narrow panes too. It could stay unsent in the input box, count as your draft and block the switch for hours.
+
+### Remote chat
+
+- The phone says why an account cannot be changed or why a switch failed, and what to do about it.
+- Sending a message and clearing a draft work while Claude waits for a usage limit to reset in a narrow pane. The shortened status line was taken for an open menu.
+
 ## [1.37.10] - 2026-12-31
 
 ### Accounts

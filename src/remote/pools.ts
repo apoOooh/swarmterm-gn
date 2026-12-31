@@ -120,7 +120,7 @@ function rotationOf(leaf: LeafNode, pool: AccountPool) {
   const lookup = currentMemberLookup(pool)
   const next = menuNextTarget(pool, from, rotation, lookup, now)
   return {
-    rotation, next, model: poolMenuModel(rotation, pending, false, next !== undefined),
+    rotation, next, model: poolMenuModel(rotation, pending, false, next !== undefined, !leaf.unverifiedSession),
     chip: phaseChip(rotation, now, {
       hold: pending?.source === 'pool' ? hold[tid] ?? null : null,
       subagents: runningSubagents(useSubagentStore.getState().byId[tid], getTerminalGeneration(tid), now),

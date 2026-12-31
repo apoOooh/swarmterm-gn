@@ -68,7 +68,7 @@ describe('scrolled Claude fields', () => {
 
   it('keeps the first letters of its first visible row and every label', () => {
     expect(read([up, '  share some code', '', '  there.', rule, ...status], 3).composer)
-      .toEqual({ empty: false, text: '  share some code\n\n  there.' })
+      .toEqual({ empty: false, scrolled: true, text: '  share some code\n\n  there.' })
     expect(read([up, '  share some code', down, ...status]).composer).toMatchObject({ empty: false })
     expect(read([rule, '❯ first words', '  and more', down, ...status]).composer).toMatchObject({ empty: false })
   })

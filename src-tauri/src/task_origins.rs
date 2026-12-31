@@ -42,7 +42,7 @@ fn parents() -> Option<HashMap<u32, u32>> {
         Some(map)
     }
 }
-fn creation(pid: u32) -> Option<u64> {
+pub(crate) fn creation(pid: u32) -> Option<u64> {
     unsafe {
         let raw = OpenProcess(
             PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,

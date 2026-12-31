@@ -767,6 +767,114 @@ pub async fn terminal_agent_alive(app: AppHandle, id: String) -> bool {
         })
 }
 
+/// Still the process the renderer asked about, and a Claude Code pane.
+fn live_pane_matches(spawn: &str, agent: Option<&str>, asked: &str) -> bool {
+    spawn == asked && agent == Some("claude-code")
+}
+
+/// Does the pane run under the asked account's profile folder? The default
+/// account has none recorded.
+fn live_profile_matches(
+    pane: Option<&std::path::Path>,
+    account: Option<&str>,
+    base: &std::path::Path,
+) -> bool {
+    pane == account.map(|_| base)
+}
+
+#[cfg(test)]
+mod live_session_tests {
+    use super::{live_pane_matches, live_profile_matches};
+    use std::path::Path;
+
+    #[test]
+    fn only_the_asked_claude_process_counts() {
+        assert!(live_pane_matches("s", Some("claude-code"), "s"));
+        assert!(!live_pane_matches("new", Some("claude-code"), "s"));
+        assert!(!live_pane_matches("s", Some("codex"), "s"));
+        assert!(!live_pane_matches("s", None, "s"));
+    }
+
+    #[test]
+    fn only_the_asked_profile_counts() {
+        let (a, b) = (Path::new("/a"), Path::new("/b"));
+        assert!(live_profile_matches(Some(a), Some("a"), a));
+        assert!(live_profile_matches(None, None, a));
+        assert!(!live_profile_matches(Some(b), Some("a"), a));
+        assert!(!live_profile_matches(None, Some("a"), a));
+        assert!(!live_profile_matches(Some(a), None, a));
+    }
+}
+
+/// The conversation the Claude Code in this pane has open, by its own live
+/// record (`sessions::live`). For a pane reattached after an app restart,
+/// whose launch metadata no longer proves it. `None` on any doubt, also when
+/// the pane runs under another profile than `account_id`.
+#[tauri::command]
+pub async fn terminal_live_session(
+    webview: tauri::Webview,
+    app: AppHandle,
+    id: String,
+    spawn_id: String,
+    account_id: Option<String>,
+) -> Result<Option<String>, String> {
+    files_main_only(&webview)?;
+    let pane = move |app: &AppHandle| {
+        let state = app.state::<AppState>();
+        let terminals = state
+            .terminals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let t = terminals.get(&id)?;
+        let pid = t.pid?;
+        (live_pane_matches(&t.spawn_id, t.agent_id.as_deref(), &spawn_id)
+            && t.agent_root.matches(pid, &t.spawn_id, t.is_hosted()))
+        .then(|| (pid, t.profile_dir.clone()))
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(before) = pane(&app) else {
+            return Ok(None);
+        };
+        let accounts = {
+            let _lock = crate::accounts::STORE_LOCK
+                .lock()
+                .map_err(|e| e.to_string())?;
+            crate::accounts::read_unlocked(&app)?
+        };
+        let account = account_id.as_deref();
+        let Ok((base, _)) = crate::sessions::share::transfer_bases(
+            &accounts,
+            "claude-code",
+            account,
+            account,
+            None,
+        ) else {
+            return Ok(None);
+        };
+        // The renderer cannot tell an unknown owner from the default profile.
+        if !live_profile_matches(before.1.as_deref(), account, &base) {
+            return Ok(None);
+        }
+        #[cfg(windows)]
+        let started = crate::task_origins::creation;
+        #[cfg(not(windows))]
+        let started = |_: u32| None;
+        let found = crate::agent_process::snapshot().and_then(|procs| {
+            crate::sessions::live::session(
+                &procs,
+                before.0,
+                &base,
+                started,
+                crate::agent_process::command_line,
+            )
+        });
+        // A respawn during the lookup invalidates it.
+        Ok(found.filter(|_| pane(&app).as_ref() == Some(&before)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Renderer → Rust mirror of a pane's agent display state (`working` /
 /// `blocked` / `idle` / `done` / `unknown`), fed by `lib/agent-state-mirror`.
 /// Rust cannot derive this itself (the heuristics run over xterm's buffer in

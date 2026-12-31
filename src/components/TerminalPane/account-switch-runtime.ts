@@ -12,8 +12,11 @@ import { devLog } from '@/lib/dev-log'
 import { poolLog } from '@/tauri/diagnostics'
 import { poolErrorClass, type PoolLogValue } from '@/lib/pool-log'
 import { clearSessionTurns, noteSessionReported, noteSessionTurn, pruneSessionTurns, sessionUnused } from '@/lib/session-turns'
+import { createSessionProofs } from '@/lib/session-proof'
+import { ownDraft } from '@/lib/own-draft'
+import { holdsPaste } from '@/lib/remote-input'
 import { HOLD_RECHECK_MS } from '@/lib/war-room-delivery'
-import { matchesClaudeRecipient, onAgentSession, transferAgentSession } from '@/tauri/sessions'
+import { matchesClaudeRecipient, onAgentSession, terminalLiveSession, transferAgentSession } from '@/tauri/sessions'
 import { isTerminalAgentAlive, writeTerminalChecked } from '@/tauri/terminal'
 import { onAgentHook, onAgentSubagent } from '@/tauri/agent-state'
 import { useAgentStateStore } from '@/store/agent-state-store'
@@ -42,7 +45,25 @@ function findPane(terminalId: string) {
   return undefined
 }
 
-function snapshot(terminalId: string): SwitchSnapshot {
+/** Only our own unsent pool notice is in the message field, or what clearing
+ *  it from the phone left of it. */
+function holdsOwnNotice(terminalId: string): boolean {
+  // Phone and dictation writes only mark the pane dirty.
+  if (useTerminalTypingStore.getState().dirty[terminalId]) return false
+  const body = ownDraft(terminalId, getTerminalSpawnId(terminalId), automationInputRevision(terminalId, getKeyEventCount(terminalId)))
+  if (body === undefined) return false
+  const field = getRemoteInput(terminalId, body)
+  if (!field?.composer || field.composer.empty || field.queue || field.menu) return false
+  if (holdsPaste(field.composer, body)) return true
+  // Clearing removes rows from the end. Unless the start is out of view, the
+  // rest is therefore a prefix; any other fragment may be the user's.
+  const bare = (text: string) => text.replace(/\s/g, '')
+  const rest = bare(field.composer.text)
+  return rest !== '' && (field.composer.scrolled ? bare(body).includes(rest) : bare(body).startsWith(rest))
+}
+
+/** Exported for tests. */
+export function snapshot(terminalId: string): SwitchSnapshot {
   const typing = useTerminalTypingStore.getState()
   const agent = useAgentStateStore.getState().byId[terminalId]
   const input = getRemoteInput(terminalId)
@@ -55,7 +76,7 @@ function snapshot(terminalId: string): SwitchSnapshot {
     focused: selectFocusedTerminalId(useAppStore.getState()) === terminalId,
     lastKeyAt: typing.lastKeyAt[terminalId],
     dirty: typing.dirty[terminalId] ?? false,
-    draft: !!input?.queue || input?.composer?.empty === false || paneHasPromptDraft(terminalId),
+    draft: !!input?.queue || ((input?.composer?.empty === false || paneHasPromptDraft(terminalId)) && !holdsOwnNotice(terminalId)),
     subagents: runningSubagents(useSubagentStore.getState().byId[terminalId], getTerminalGeneration(terminalId), Date.now()),
     mounted: isTerminalMounted(terminalId)
   }
@@ -506,6 +527,21 @@ export function confirmRemoteSwitch(p: PendingSwitch, remote: NonNullable<Pendin
   return true
 }
 
+/** Panes that outlived the last app instance get their conversation back
+ *  from Claude's own live record, not only with the next message. */
+const sessionProofs = createSessionProofs({
+  now: Date.now,
+  targets: () => useAppStore.getState().workspaces.flatMap(w => collectLeaves(w.layout)).flatMap(leaf => {
+    const { terminalId, agentId, accountId } = leaf
+    const spawnId = getTerminalSpawnId(terminalId)
+    return leaf.unverifiedSession && agentId === 'claude-code' && spawnId && getTerminalStatus(terminalId).kind === 'running' &&
+      getTerminalAgentId(terminalId) === agentId && getTerminalAccountId(terminalId) === accountId
+      ? [{ terminalId, spawnId, agentId, accountId }] : []
+  }),
+  lookup: t => terminalLiveSession(t.terminalId, t.spawnId, t.accountId),
+  record: (t, sessionId) => useAppStore.getState().recordPaneSession(t.terminalId, t.agentId, sessionId, t.spawnId)
+})
+
 /** Mount once in App: subagent edges in, and a re-check of every queued
  *  switch on a short timer and whenever an agent changes state. */
 export function useAccountSwitchScheduler(): void {
@@ -538,6 +574,7 @@ export function useAccountSwitchScheduler(): void {
     const timer = window.setInterval(() => {
       for (const id of copies.keys()) if (!findPane(id)) copies.delete(id)
       pruneSessionTurns((id) => findPane(id) !== undefined)
+      void sessionProofs.tick()
       tickAccountSwitches()
     }, HOLD_RECHECK_MS)
     // Only state changes of panes with a queued switch re-run the gate (it

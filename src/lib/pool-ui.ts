@@ -202,7 +202,9 @@ export function poolMenuModel(
   rotation: PoolRotation | undefined,
   pending: { source: 'user' | 'pool' } | undefined,
   locked: boolean,
-  hasNext = true
+  hasNext = true,
+  /** False while a reattached pane's conversation is not proven yet. */
+  movable = true
 ): PoolMenuModel {
   const pick: MenuAction = { visible: true, enabled: !locked }
   if (rotation === undefined) {
@@ -215,8 +217,8 @@ export function poolMenuModel(
   return {
     pick,
     leave,
-    switchNow: { visible: before && rotation.phase !== 'waiting-idle' && !rotation.paused, enabled: hasNext && !userPick },
-    skip: { visible: before, enabled: hasNext && !userPick },
+    switchNow: { visible: before && rotation.phase !== 'waiting-idle' && !rotation.paused, enabled: hasNext && movable && !userPick },
+    skip: { visible: before, enabled: hasNext && movable && !userPick },
     pause: { visible: true, enabled: true, mode: rotation.paused ? 'resume' : 'pause' },
     cancelWait: { visible: rotation.phase === 'waiting-reset', enabled: true }
   }

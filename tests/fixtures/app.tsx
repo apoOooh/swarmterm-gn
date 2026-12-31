@@ -88,6 +88,7 @@ mockIPC(async (command, raw) => {
     counters.transfers.push(`${sessionId}:${fromAccountId ?? 'default'}->${toAccountId ?? 'default'}`)
     return (window as any).fixture.transcript === sessionId
   }
+  if (command === 'terminal_live_session') return args.spawnId === 'live-' + args.id ? (window as any).fixture.liveSession ?? null : null
   // Terminal host off: nothing survived, so saved workspaces open fresh (SWA-56).
   if (command === 'terminal_host_get_settings') return { enabled: !!upgrade }
   if (command === 'terminal_host_detached') return upgrade ? JSON.parse(upgrade) : []

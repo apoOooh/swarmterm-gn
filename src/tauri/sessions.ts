@@ -14,6 +14,10 @@ export const listAgentSessions = (folder: string, accountId?: string): Promise<A
 export interface AgentSessionEvent { terminalId: string; spawnId: string; agentId: string; sessionId: string; atMs: number; fresh?: boolean }
 export const onAgentSession = (handler: (e: AgentSessionEvent) => void): Promise<UnlistenFn> =>
   listen<AgentSessionEvent>('agent:session', event => handler(event.payload))
+/** The conversation the Claude Code in this pane has open, by its own live
+ *  record. null = not provable (`src-tauri/src/sessions/live.rs`). */
+export const terminalLiveSession = (id: string, spawnId: string, accountId?: string): Promise<string | null> =>
+  invoke('terminal_live_session', { id, spawnId, accountId: accountId ?? null })
 export const inspectSavedWorkspace = (cwd: string, panes: Pick<SavedLeaf, 'cwd' | 'agentId' | 'sessionId' | 'accountId'>[]): Promise<SavedWorkspaceInspection> =>
   invoke('inspect_saved_workspace', { cwd, panes: panes.map(({ cwd, agentId, sessionId, accountId }) => ({ cwd, agentId, sessionId, accountId })) })
 

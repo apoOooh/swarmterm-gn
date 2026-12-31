@@ -151,12 +151,15 @@ export function fromSaved(saved: SavedWorkspace, uid: () => string, reattach?: (
     // surviving process owns the pane. Never attach old pool/session state
     // to another owner, another folder, or an unverified legacy host.
     const accountId = live ? live.accountId ?? undefined : node.accountId
-    const same = agentId === savedAgent && (!live || (live.accountId !== undefined &&
-      accountId === node.accountId && live.cwd === node.cwd &&
-      (!live.sessionId || live.sessionId === node.sessionId)))
+    // A pool belongs to the pane and its account, not to one conversation:
+    // `/clear` or a copy for another login must not end automatic switching.
+    const sameOwner = agentId === savedAgent && (!live || (live.accountId !== undefined &&
+      accountId === node.accountId && live.cwd === node.cwd))
+    const same = sameOwner && (!live?.sessionId || live.sessionId === node.sessionId)
     const savedSession = same ? validSession(agentId, node.sessionId) : undefined
     // An ordinary detached host knows the requested startup session at
     // most. Even an identical id cannot prove what a later /resume opened.
+    // The pane waits for Claude's live record (session-proof) or its report.
     const unverified = live && (agentId === 'claude-code' || agentId === 'codex') &&
       (!live.verifiedSession || !savedSession || live.sessionId !== savedSession)
     const sessionId = unverified ? undefined : savedSession
@@ -169,7 +172,7 @@ export function fromSaved(saved: SavedWorkspace, uid: () => string, reattach?: (
     return {
       type: 'leaf', id: uid(), ...(validOwner(node.uploadOwner) ? { uploadOwner: node.uploadOwner } : {}),
       terminalId: live?.terminalId ?? uid(), agentId, accountId,
-      ...(node.poolId && same && !unverified && agentId === 'claude-code' ? { poolId: node.poolId } : {}),
+      ...(node.poolId && sameOwner && agentId === 'claude-code' ? { poolId: node.poolId } : {}),
       shellId: node.shellId, cwd: live?.cwd || node.cwd, launchMode: same ? node.launchMode : undefined,
       worktreeBranch: same ? node.worktreeBranch : undefined, ...(node.name ? { name: node.name } : {}),
       ...(node.icon ? { icon: node.icon } : {}), ...(node.color ? { color: node.color } : {}),

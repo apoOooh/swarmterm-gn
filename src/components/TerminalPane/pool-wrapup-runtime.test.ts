@@ -14,7 +14,7 @@ const fakes = vi.hoisted(() => ({
 vi.mock('@/lib/terminal-registry', () => ({
   getTerminalSpawnId: fakes.spawn, getTerminalGeneration: () => 1,
   getTerminalAgentId: () => 'claude-code', getTerminalAccountId: () => undefined,
-  getTerminalStatus: () => ({ kind: 'running' })
+  getTerminalStatus: () => ({ kind: 'running' }), getKeyEventCount: () => 0
 }))
 vi.mock('@/tauri/pool', () => ({
   poolWrapupArm: fakes.arm, poolWrapupDisarm: fakes.disarm, poolWrapupClaim: fakes.claim
@@ -24,6 +24,7 @@ vi.mock('@/lib/handoff-delivery', () => ({ deliverHandoffBrief: fakes.deliver })
 vi.mock('./pool-rotation-runtime', () => ({ dropPoolPending: vi.fn(), notifyPool: vi.fn() }))
 
 import { tickPoolWrapup } from './pool-wrapup-runtime'
+import { ownDraft } from '@/lib/own-draft'
 import { useAppStore } from '@/store/app-store'
 import { useAccountPoolStore } from '@/store/account-pool-store'
 import { useAccountUsageStore } from '@/store/account-usage-store'
@@ -73,6 +74,29 @@ describe('wrap-up runtime', () => {
     usage(10)
     expect(options.valid!()).toBe(false)
     expect(await options.beforePaste!()).toBeNull()
+  })
+
+  it('remembers a notice that stayed in the input as its own, not the user’s draft', async () => {
+    tickPoolWrapup()
+    await Promise.resolve()
+    tickPoolWrapup()
+    const [, , , callbacks, , options] = fakes.deliver.mock.calls[0] as [0, 0, 0, HandoffDeliveryCallbacks, 0, HandoffDeliveryOptions]
+    await options.beforePaste!()
+    expect(ownDraft('t', 'g', 0)).toBeUndefined()
+    callbacks.pasted('not verified')
+    expect(ownDraft('t', 'g', 0)).toBe('notice')
+  })
+
+  it('never arms a reattached pane before its conversation is known, and keeps its pool', async () => {
+    const leaf = { type: 'leaf', id: 'a', terminalId: 't', agentId: pool.provider, poolId: pool.id, unverifiedSession: true }
+    useAppStore.setState({ workspaces: [{ id: 'w', layout: leaf } as never] })
+    tickPoolWrapup()
+    await Promise.resolve()
+    expect(fakes.arm).not.toHaveBeenCalled()
+    useAppStore.getState().recordPaneSession('t', pool.provider, sessionId, 'g')
+    expect(useAppStore.getState().workspaces[0].layout).toMatchObject({ poolId: pool.id, sessionId })
+    tickPoolWrapup()
+    expect(fakes.arm).toHaveBeenCalledOnce()
   })
 
   it('logs how the notice reached the agent', async () => {

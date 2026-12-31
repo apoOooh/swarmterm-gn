@@ -854,7 +854,7 @@ A profile pointing to the Default folder cannot be a separate pool member. Use *
 2. **Waiting for idle** (amber). The switch waits for the current turn, questions, subagents and drafts. The chip explains what is holding it. When a hard limit has stopped work, subagents on the blocked account count as ended. After 15 minutes a stale agent state can clear only when the live composer is visibly empty. A draft, queue, open dialog, typing or hidden pane still holds the switch.
 3. **Switching** (blue). Swarmterm checks the destination again before publishing the copy, restarts the agent and waits for the expected conversation to resume. A missing transcript or conflicting copy stops the switch. A wrap-up request does not guarantee that the agent saved notes. If continuation cannot be confirmed, check the pane before sending another prompt.
 
-If no other account is free, the pane can continue working until it hits a hard limit. **Wait for the reset and continue** schedules a check at reset, including after sleep or a verified restart. If a surviving terminal cannot prove which session it is running, Swarmterm withholds automatic continuation and account changes. Check the conversation in the pane. Once the CLI reports the live session again, rejoin the pool if needed. **Notify me only** leaves the next step to you. Claude Code has its own automatic continuation setting. A native retry countdown or a new turn can take over, so Swarmterm avoids sending a duplicate. It leaves usage-credit purchases and the CLI's automatic continuation preferences to you.
+If no other account is free, the pane can continue working until it hits a hard limit. **Wait for the reset and continue** schedules a check at reset, including after sleep or a verified restart. After Swarmterm restarts, a surviving pane stays in its pool. Swarmterm reads which conversation it has open from Claude Code's own live record, usually within seconds. Until that is known it withholds automatic continuation and account changes. If your Claude Code version keeps no such record, send a message in the pane. **Notify me only** leaves the next step to you. Claude Code has its own automatic continuation setting. A native retry countdown or a new turn can take over, so Swarmterm avoids sending a duplicate. It leaves usage-credit purchases and the CLI's automatic continuation preferences to you.
 
 **Header.** A pooled pane's account label reads `Pool › Account`, and a chip beside it shows the phase (Preparing, Waiting for idle, Switching, Resumes HH:MM, Paused, No free account). The **Subscription usage** item (`5h 72% · 7d 40%`) shows the current account's numbers in any Claude Code or Codex pane that has a sample; hide or move it in the header layout settings.
 
@@ -1214,7 +1214,7 @@ workspace before you confirm. This replaces any queued change and leaves
 the pane's pool immediately. The PC waits for a safe time to copy the
 conversation and restart the agent. Keep the phone connected until the
 switch completes. If the PC cannot find the transcript, the pane stays
-on its current account. Tap **Cancel switch** in the account picker to stop a
+on its current account and the picker shows the reason. Tap **Cancel switch** in the account picker to stop a
 queued switch. Cancelling leaves the pane outside its former pool.
 
 If **Queued** stays visible, tap the account to see the destination and

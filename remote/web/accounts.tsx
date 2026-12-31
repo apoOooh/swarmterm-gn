@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { ChevronDown, ChevronRight, Clock3, Pencil, Plus, Repeat, UserRound, X } from 'lucide-react'
 import { usageAge } from '../../src/lib/account-usage'
 import {
-  switchReasons, type LaunchAgent, type Pane, type PaneAccountState, type PoolRotate, type RemotePool,
+  switchProblems, switchReasons, type LaunchAgent, type Pane, type PaneAccountState, type PoolRotate, type RemotePool,
   type RemoteUsage, type RemoteWindow,
 } from '../../src/remote/protocol'
 import { agentName } from './agent'
@@ -121,6 +121,7 @@ function AccountPicker({ trigger, close, options, view, busy, change, edit }: {
   const pool = pools.find(row => row.id === view.pool)
   const current = accounts.find(row => row.id === view.current)!
   const { rotation } = view
+  const problem = view.problem && Object.hasOwn(switchProblems, view.problem) ? switchProblems[view.problem] : undefined
   const next = accounts.find(row => row.id === rotation?.next)
   const rotate = (kind: PoolRotate, account?: string) =>
     change({ op: 'pool.rotate', rotate: kind, account }, next?.name ?? 'Pool')
@@ -139,8 +140,8 @@ function AccountPicker({ trigger, close, options, view, busy, change, edit }: {
           {pending && view.canSwitch && <button disabled={busy}
             onClick={() => change({ op: 'account.cancel', account: pending.id }, pending.name)}>Cancel switch</button>}
         </div>}
-        {view.failed && <p>Switch failed. Check your PC.</p>}
-        {!view.canSwitch && <p>Switching requires a live conversation.</p>}
+        {view.failed && <p role="status">Switch failed. {problem ?? 'Check your PC.'}</p>}
+        {!view.canSwitch && !(view.failed && problem) && <p role="status">{problem ?? 'Switching requires a live conversation. Send a message in this chat first.'}</p>}
         {view.pooled && catalog && (
           <section className="pool-state" aria-label="Rotation">
             <h3>Using {current.name} in {pool?.name ?? 'an account pool'}</h3>
