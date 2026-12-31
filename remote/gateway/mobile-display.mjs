@@ -241,7 +241,8 @@ export function registerDisplay(mobile) {
     await button(page, 'Show session controls').tap()
     await button(page, 'Live output').tap()
     const output = page.locator('pre.output')
-    await output.waitFor()
+    // The output shell can appear before the first live frame arrives.
+    await output.filter({ hasText: 'Command 149' }).waitFor()
     const line = () => output.evaluate(el => {
       const top = el.closest('.thread').getBoundingClientRect().top - el.getBoundingClientRect().top
       return top / parseFloat(getComputedStyle(el).lineHeight)
