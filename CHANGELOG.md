@@ -2,7 +2,14 @@
 
 ## [Unreleased]
 
-- Remote keeps the chat header and composer inside the visible screen when the phone keyboard shifts the page or the app resumes.
+## [1.37.9] - 2026-12-31
+
+### Remote chat
+
+- The session title and controls stay visible when the mobile keyboard shifts the page. The chat follows the visible screen when you rotate the phone or return to the app, while pinch zoom stays under your control.
+
+This fix is in the Remote web app. If you host your own gateway, rebuild and deploy the web assets. The Windows installer alone does not update the phone site.
+
 ## [1.37.8] - 2026-12-31
 
 Changes since the last published release, 1.37.6, including local build 1.37.7.

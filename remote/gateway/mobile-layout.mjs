@@ -34,28 +34,48 @@ export function registerLayout(mobile) {
   mobile('chat header follows the visible viewport through keyboard movement and rotation', async ({ page }) => {
     await open(page)
     const field = page.locator('.composer textarea')
+    let inset = 0
     const fit = async (top, height, event) => {
       await page.evaluate(({ top, height, event }) => {
         Object.defineProperties(visualViewport, {
           height: { configurable: true, value: height },
           offsetTop: { configurable: true, value: top },
         })
-        visualViewport.dispatchEvent(new Event(event))
+        const target = event === 'pageshow' ? window : event === 'visibilitychange' ? document : visualViewport
+        target.dispatchEvent(new Event(event))
       }, { top, height, event })
       const boxes = await page.evaluate(() => {
         const rect = selector => document.querySelector(selector).getBoundingClientRect()
         return [rect('.session-bar').top, rect('.session-heading b').top, rect('.composer').bottom]
       })
-      assert.ok(Math.abs(boxes[0] - top) <= 1 && boxes[1] >= top &&
+      assert.ok(Math.abs(boxes[0] - top) <= 1 && boxes[1] >= top + inset &&
         Math.abs(boxes[2] - top - height) <= 1, JSON.stringify({ top, height, boxes }))
     }
-    for (const [width, height] of [[555, 814], [320, 680], [844, 390]]) {
+    for (const [width, height] of [
+      [280, 568], [320, 680], [360, 740], [390, 844], [412, 915], [430, 932],
+      [440, 780], [441, 781], [555, 814], [640, 320], [844, 390], [959, 460], [960, 461],
+    ]) {
       await page.evaluate(() => { delete visualViewport.height; delete visualViewport.offsetTop })
       await resize(page, width, height)
+      inset = width > height ? 0 : Math.round(height * 0.045)
+      await page.evaluate(px => document.documentElement.style.setProperty('--inset-top', px + 'px'), inset)
       await field.fill('Keep this draft')
       await fit(0, height - 122, 'resize')
       await fit(15.5, height - 122, 'scroll')
       await fit(37, height - 122, 'scroll')
+      await fit(19, height - 98, 'pageshow')
+      await fit(0, height, 'visibilitychange')
+      // Pinching should move the magnified view freely without resizing the app.
+      await page.evaluate(() => {
+        Object.defineProperty(visualViewport, 'scale', { configurable: true, value: 2 })
+        Object.defineProperty(visualViewport, 'offsetTop', { configurable: true, value: 74 })
+        Object.defineProperty(visualViewport, 'height', { configurable: true, value: innerHeight / 2 })
+        visualViewport.dispatchEvent(new Event('resize'))
+        visualViewport.dispatchEvent(new Event('scroll'))
+        delete visualViewport.scale
+      })
+      const root = await page.locator('#root').boundingBox()
+      assert.ok(Math.abs(root.y) <= 1 && Math.abs(root.height - height) <= 1)
       await field.blur()
       await fit(0, height, 'resize')
       await page.evaluate(() => {
