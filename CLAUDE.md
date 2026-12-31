@@ -590,7 +590,14 @@ touched `src-tauri/` — `cargo test`. Don't assert success without the output.
   after verifying the destination login and organization, session, generation,
   spawn, input revision and exact live dialog before each key. Stop on user
   input or a changed session. Leave unverifiable consent to the user. Off with
-  "ask". Never rewrite the transcript's account record. SWA-111 (account pool) must
+  "ask". The copy starts in whatever folder the agent had moved to, so
+  `share/transfer.rs` accepts any turn in the pane's folder as the folder proof,
+  not only the first. A pane reattached after an app restart is
+  `unverifiedSession`: it keeps `poolId`, but nothing switches until
+  `lib/session-proof.ts` reads Claude's own `<profile>/sessions/<pid>.json`
+  (`sessions/live.rs`: pid below the pane's shell plus exact start time) or the
+  CLI reports in. Our own unsent pool notice (`lib/own-draft.ts`) is no user
+  draft. Never rewrite the transcript's account record. SWA-111 (account pool) must
   reuse this path (`source: 'pool'`), not build a second one.
 - **Account pool reset wait (SWA-115).** `TerminalPane/pool-wait-runtime.ts`
   owns the rotation phase `waiting-reset` (rules pure in `lib/pool-wait.ts`).

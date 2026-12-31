@@ -118,6 +118,20 @@ describe('guarded pool messages', () => {
     expect(reg.submitTerminalPrompt).not.toHaveBeenCalled()
   })
 
+  it.each([['close to its limit. Then end your turn.', true, true], ['close to its limit. Then', true, false],
+    ['another text', true, false], ['close to its limit. Then end your turn.', undefined, false]])(
+    'submits a notice whose start scrolled out of a narrow pane only once its end shows: %s, scrolled %s', async (shown, scrolled, sent) => {
+      const cb = callbacks()
+      const empty = { input: 'message', context: '❯ auto', cols: 44, composer: { empty: true, text: '' } }
+      reg.getRemoteInput.mockImplementation((_id: string, text?: string) => (text === undefined && !reg.writeTerminalChecked.mock.calls.length
+        ? empty : { ...empty, input: 'wait', context: '', composer: { empty: false, text: shown, scrolled } }) as never)
+      deliverHandoffBrief(ID, 1, 'Swarmterm: this account is close to its limit. Then end your turn.', cb, async () => true, { pool: true })
+      await run(8000)
+      expect(reg.writeTerminalChecked).toHaveBeenCalledTimes(sent ? 2 : 1)
+      expect(cb.delivered).toHaveBeenCalledTimes(sent ? 1 : 0)
+      expect(cb.pasted).toHaveBeenCalledTimes(sent ? 0 : 1)
+    })
+
   it('does not consume a held wait and never writes when the final check refuses', async () => {
     const cb = callbacks()
     const beforeWrite = vi.fn(() => false)

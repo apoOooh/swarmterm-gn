@@ -216,6 +216,25 @@ export function registerAccounts(mobile) {
     assert.equal(f.requests.filter(q => q.op === 'prompt.send').length, 1)
   })
 
+  mobile('the account sheet says what to do when a pane cannot switch', async f => {
+    const { page } = f
+    const pane = await open(f, 'claude-code')
+    const picker = page.getByRole('dialog', { name: 'Claude Code accounts' })
+    for (const [state, text] of [
+      [{ canSwitch: false, problem: 'unverified' }, /Send a message in this chat, then choose/],
+      [{ canSwitch: true, failed: true, problem: 'conversation' }, /^Switch failed\. The saved conversation does not match/],
+      [{ canSwitch: true, failed: true, problem: 'from-a-newer-pc' }, 'Switch failed. Check your PC.'],
+      [{ canSwitch: false }, /requires a live conversation/],
+    ]) {
+      pane.account = { revision: 'r', current: 'a', pooled: false, ...state }
+      await f.push(f.snapshot)
+      await page.locator('.pane-account').tap()
+      await picker.getByRole('status').filter({ hasText: text }).waitFor()
+      assert.equal(await picker.getByRole('status').count(), 1)
+      await button(picker, 'Close accounts').tap()
+    }
+  })
+
   mobile('pane accounts confirm only the displayed queued switch at 320px', async f => {
     const { page } = f
     await page.setViewportSize({ width: 320, height: 680 })

@@ -152,6 +152,12 @@ describe('poolMenuModel', () => {
     expect(m.pause.mode).toBe('resume')
     expect(m.skip.visible).toBe(true)
   })
+  it('offers no move while the conversation of a reattached pane is unproven', () => {
+    const m = poolMenuModel(rot(), undefined, false, true, false)
+    expect(m.switchNow).toEqual({ visible: true, enabled: false })
+    expect(m.skip).toEqual({ visible: true, enabled: false })
+    expect(m.leave.enabled && m.pause.enabled).toBe(true)
+  })
   it('disables switch/skip without a next account or with a user pick queued', () => {
     expect(poolMenuModel(rot(), undefined, false, false).switchNow.enabled).toBe(false)
     const m = poolMenuModel(rot({ phase: 'waiting-idle' }), { source: 'user' }, false)

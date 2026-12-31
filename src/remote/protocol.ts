@@ -214,6 +214,18 @@ export const switchReasons = {
   subagents: 'Subagents running', draft: 'Draft on PC', typing: 'Typing on PC',
   settling: 'Settling', hidden: 'Pane hidden on PC',
 }
+/** Why the pane cannot change its account now, or why the last try failed. */
+export const switchProblems = {
+  unverified: 'Swarmterm restarted and cannot tell yet which conversation is open here. Send a message in this chat, then choose the account.',
+  'not-ready': 'The pane was not ready. Wait until the agent is idle and its input is empty, then try again.',
+  conversation: 'The saved conversation does not match this pane and its folder.',
+  'no-conversation': 'There is no saved conversation yet. Send a message in this chat, then try again.',
+  changed: 'The conversation went on during the switch. Try again when the agent is idle.',
+  conflict: 'The other account already has a different version of this conversation.',
+  store: 'The saved conversations on the PC cannot be read safely.',
+  login: 'The login of an account changed. Check the accounts on the PC.',
+  profile: 'The account or pool changed. Open this list again.',
+}
 export type PoolRotate = 'switch' | 'skip' | 'pause' | 'resume' | 'cancel-wait'
 /** An ordered list of accounts that a pane moves through. */
 export type RemotePool = {
@@ -264,6 +276,8 @@ export type PaneAccountState = {
   rotation?: PaneRotation
   canSwitch: boolean
   failed?: boolean
+  /** Older desktops omit it, newer ones can send a reason this phone does not know. */
+  problem?: keyof typeof switchProblems
   pending?: { target?: string; hold?: keyof typeof switchReasons; canForce?: true }
 }
 export type LaunchAgent = {

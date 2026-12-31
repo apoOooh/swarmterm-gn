@@ -112,6 +112,9 @@ const retryStatus = [
   /^(?:in|out|tools)[█░]{1,32}\d+(?:\.\d+)?[km]?$/,
   /^■(?:cached|written|input|output|thinking|text|tools)\d{1,3}%$/,
   /^mcp[✓✗…]$/,
+  // A narrow pane cuts a long row off. What is left holds numbers only.
+  /^(?:opus|sonnet|haiku|fable)\d+(?:\.\d+)?(?:\(\d+[km]\))?(?:low|medium|high|xhigh|max|auto)?(?:[█░]{1,32}|ctx)[\d.km/%($]*…$/,
+  /^agents\d+\((?:≈?\d+(?:\.\d+)?[km]?)?(?:t(?:o(?:t(?:a(?:l)?)?)?)?)?[\d.km,$≈]*…$/,
 ]
 
 export function claudeRetryFooter(rows: readonly string[]): boolean {

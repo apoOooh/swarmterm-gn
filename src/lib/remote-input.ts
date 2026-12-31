@@ -48,6 +48,8 @@ export interface Composer {
   empty: boolean
   /** Local comparison only: the visible text without placeholders. */
   text: string
+  /** The start of the text is out of view. */
+  scrolled?: true
 }
 
 /** An agent reports an approval before its dialog is drawn. For that moment
@@ -507,7 +509,7 @@ function findField(agent: string, screen: RemoteScreen, pasted?: string): Compos
       const shell = first && SHELL.test(rows[i]) ? '!' : ''
       text.push(shell + (first ? fieldText(screen, i).trimEnd() : screen.plain(i)))
     }
-    return { empty: !scrolled && !hiddenBelow && !text.join('').trim(), text: text.join('\n') }
+    return { empty: !scrolled && !hiddenBelow && !text.join('').trim(), text: text.join('\n'), ...(scrolled ? { scrolled } : {}) }
   }
   if (agent === 'claude-code') {
     const frame = claudeFrame(screen)

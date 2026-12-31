@@ -239,7 +239,7 @@ export const useSavedWorkspacesStore = create<SavedState>((set, get) => ({
       // Inspection can outlive a remote connection or race another session resume.
       if (canRestore && !canRestore()) return
       const claimed: string[] = []
-      let unverifiedPool = false
+      let lostPool = false
       useAppStore.getState().restoreWorkspace(result.saved, leaf => {
         const live = reattach(leaf)
         if (!live && leaf.terminalId && handoff?.required.has(leaf.terminalId)) {
@@ -251,7 +251,8 @@ export const useSavedWorkspacesStore = create<SavedState>((set, get) => ({
         if (live && handoff?.required.has(live.terminalId)) {
           return { ...live, sessionId: leaf.sessionId, verifiedSession: true }
         }
-        if (live && leaf.poolId) unverifiedPool = true
+        if (live && leaf.poolId && (live.agentId !== leaf.agentId || live.cwd !== leaf.cwd ||
+            live.accountId === undefined || (live.accountId ?? undefined) !== leaf.accountId)) lostPool = true
         return live
       })
       takeDetached(claimed)
@@ -261,8 +262,8 @@ export const useSavedWorkspacesStore = create<SavedState>((set, get) => ({
         const snapshot = ws && toSaved(ws, useTerminalPrefStore.getState().shellId, Date.now(), true)
         if (snapshot) result.saved.layout = snapshot.layout
       }
-      if (unverifiedPool) result.warnings.push(
-        'A running session could not be verified. Automatic switching is off. To rejoin, choose a pool in the pane’s account menu.'
+      if (lostPool) result.warnings.push(
+        'A running session has another account or folder than its saved pane. Automatic switching is off. To rejoin, choose a pool in the pane’s account menu.'
       )
       // At startup the live sync batches these layouts, including their
       // newly assigned terminal ids. Avoid exporting the whole list per pane.

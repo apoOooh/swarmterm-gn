@@ -397,6 +397,7 @@ pub fn run() {
             commands::war_room_moderator_send,
             commands::report_agent_state,
             commands::terminal_agent_alive,
+            commands::terminal_live_session,
             commands::list_available_shells,
             commands::windows_build_number,
             commands::list_available_agents,

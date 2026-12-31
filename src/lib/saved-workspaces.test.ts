@@ -178,7 +178,7 @@ describe('saved workspace storage', () => {
   })
 })
 
-it('only restores a pool on a surviving generation when its session was independently verified', () => {
+it('keeps the pool of a surviving pane but restores its session only when independently verified', () => {
   const layout: SavedLeaf = {
     type: 'leaf', agentId: 'claude-code', shellId: 'default', cwd: 'C:/project',
     accountId: 'a', poolId: 'pool', sessionId: session
@@ -191,15 +191,19 @@ it('only restores a pool on a surviving generation when its session was independ
   for (const leaf of [restore(false), restore(false, session), restore(true)]) {
     expect(leaf.accountId).toBe('a')
     expect(leaf.unverifiedSession).toBe(true)
-    expect(leaf.poolId).toBeUndefined()
+    // Its runtimes wait until the conversation is known (session-proof).
+    expect(leaf.poolId).toBe('pool')
     expect(leaf.sessionId).toBeUndefined()
+    expect(leaf.resumeSessionId).toBeUndefined()
   }
+  // Started with one conversation, now in another: still the same pane and login.
+  expect(restore(false, 'other')).toMatchObject({ poolId: 'pool', unverifiedSession: true })
   expect(restore(true, session)).toMatchObject({ poolId: 'pool', sessionId: session, accountId: 'a' })
 })
 
 it.each([
   { accountId: 'b' }, { accountId: null }, { accountId: undefined },
-  { accountId: 'a', cwd: 'C:/moved' }, { accountId: 'a', sessionId: 'other' }
+  { accountId: 'a', cwd: 'C:/moved' }
 ])('never attaches stale pool state to a surviving process with mismatched ownership %j', change => {
   const savedPane: SavedLeaf = {
     type: 'leaf', agentId: 'claude-code', shellId: 'default', cwd: 'C:/project',

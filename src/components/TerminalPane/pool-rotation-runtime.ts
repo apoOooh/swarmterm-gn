@@ -119,7 +119,9 @@ function hidingLookup(pool: AccountPool, r: PoolRotation, also?: MemberId): Memb
 function snapshotFor(terminalId: string, r: PoolRotation, now: number, also?: MemberId): RotationSnapshot | undefined {
   const pool = poolById(r.poolId)
   const leaf = findLeaf(terminalId)
-  if (!pool || !leaf || leaf.poolId !== r.poolId || leaf.agentId !== pool.provider ||
+  // A reattached pane whose conversation is not proven yet cannot be moved.
+  // Deciding now would end the cycle as `not-queued` and suppress rotation.
+  if (!pool || !leaf || leaf.unverifiedSession || leaf.poolId !== r.poolId || leaf.agentId !== pool.provider ||
       !pool.members.includes(leaf.accountId ?? null)) return undefined
   const current: MemberId = leaf.accountId ?? null
   const pending = usePendingSwitchStore.getState().byId[terminalId]

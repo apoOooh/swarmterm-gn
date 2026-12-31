@@ -173,6 +173,20 @@ afterEach(async () => {
 })
 
 describe('pool switch runtime', () => {
+  it('leaves an unproven pane alone without suppressing its rotation', () => {
+    start()
+    update({ unverifiedSession: true, sessionId: undefined })
+    rotations().switchNow(id(), 'b')
+    limit()
+    expect(current()).toMatchObject({ phase: 'idle' })
+    expect(current()?.suppressedFor).toBeUndefined()
+    expect(pending()).toBeUndefined()
+    expect(io.notify).not.toHaveBeenCalled()
+    update({ unverifiedSession: undefined, sessionId: 's' })
+    rotations().switchNow(id(), 'b')
+    expect(pending()).toMatchObject({ source: 'pool', to: 'b' })
+  })
+
   it.each([undefined, 's'])('never restarts or copies an unverified reattached conversation (%s)', async sessionId => {
     update({ unverifiedSession: true, sessionId })
     expect(requestPoolSwitch(id(), 'b')).toBe(false)

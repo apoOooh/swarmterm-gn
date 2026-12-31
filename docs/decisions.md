@@ -761,3 +761,9 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
   Defaults of the plan (lead): the name is "SwarmTerm". The install card is in Settings,
   plus one dismissible hint after the first pairing. The page never opens an install
   prompt by itself, has no service worker of its own and caches no part of the app.
+- **Account switching survives an app restart** (user, 2026-12-31: "properly fixed").
+  A running pane keeps its pool and can change account without a new message.
+  Lead decision on how: the open conversation is taken from Claude Code's own
+  live record, bound to the pane's process and its start time. A saved or
+  startup session id alone is still never enough to move a conversation. When a
+  switch is refused, the phone names the reason and the next step.
