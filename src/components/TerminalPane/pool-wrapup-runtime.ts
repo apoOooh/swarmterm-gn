@@ -6,6 +6,7 @@ import { armVerdict, type ArmVerdict } from '@/lib/pool-wrapup'
 import { DEFAULT_TEMPLATE_ID } from '@/lib/templates'
 import { getTerminalGeneration, getTerminalSpawnId } from '@/lib/terminal-registry'
 import { HOLD_RECHECK_MS } from '@/lib/war-room-delivery'
+import { poolLog } from '@/tauri/diagnostics'
 import { onPoolWrapup, poolWrapupArm, poolWrapupClaim, poolWrapupDisarm, type PoolWrapupEvent } from '@/tauri/pool'
 import { currentMemberLookup, useAccountPoolStore } from '@/store/account-pool-store'
 import { useAccountUsageStore } from '@/store/account-usage-store'
@@ -116,6 +117,7 @@ function noteHookDelivery({ terminalId, cycleKey, atMs, sessionId, spawnId }: Po
   if (!r || !validArm({ terminalId, cycleKey, sessionId, spawnId, poolId: r.poolId, account: r.fromAccount }, 'preparing')) return false
   stopDelivery(terminalId)
   store.patch(terminalId, { noticeAt: atMs, noticeVia: 'hook', handoffs: 'written' })
+  poolLog(terminalId, 'notice-sent', { via: 'hook' })
   return true
 }
 const delivering = new Map<string, () => void>()
@@ -133,7 +135,7 @@ function dropPane(terminalId: string): void {
   store.drop(terminalId)
   // A pool move queued for it goes too (never a user's pick): the pane is
   // no longer the pool's to move.
-  dropPoolPending(terminalId)
+  dropPoolPending(terminalId, 'left-pool')
   // An armed notice must not reach a pane that left its pool.
   if (armed.has(terminalId) || arming.has(terminalId) || (r?.phase === 'preparing' && r.noticeAt === undefined)) onPaused(terminalId)
 }
@@ -203,6 +205,7 @@ async function arm(pane: PooledPane, cycleKey: string, spawnId: string, sessionI
       handoffs: handoffDir === undefined ? 'none' : undefined,
       stuck: undefined
     })
+    if (moved) poolLog(pane.terminalId, 'notice-armed', { folder: handoffDir !== undefined })
     const hit = early.get(pane.terminalId)
     early.delete(pane.terminalId)
     if (moved && hit !== undefined) noteHookDelivery(hit)
@@ -231,6 +234,7 @@ function deliverByPrompt(arm: Arm): void {
         if (valid()) {
           // Files are verified separately before directing the agent to them.
           usePoolRotationStore.getState().patch(terminalId, { noticeAt: at, noticeVia: 'prompt', handoffs: 'written' })
+          poolLog(terminalId, 'notice-sent', { via: 'prompt' })
         }
       },
       // Enter withheld (user typed, prompt appeared): the notice sits in the

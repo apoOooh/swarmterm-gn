@@ -19,6 +19,8 @@ export type RotationEvent =
   /** SWA-114: the switch applied, but the continue prompt did not go out. */
   | { kind: 'continue-not-sent'; error: string }
   | { kind: 'unverified'; error: string }
+  /** The wrap-up notice never reached the agent; the pane moves anyway. */
+  | { kind: 'not-warned' }
   /** SWA-119: threshold crossed, no other member usable; the pane keeps working. */
   | { kind: 'no-target'; earliestFree?: number }
 
@@ -52,6 +54,8 @@ export function rotationTitle(e: RotationEvent): string {
       return `Account pool: switched, but the continue prompt was not sent (${e.error})`
     case 'unverified':
       return `Account pool: could not confirm the resumed conversation (${e.error})`
+    case 'not-warned':
+      return 'Account pool: the agent could not be told to wrap up; the pane still moves to the next account once it is idle'
     case 'no-target':
       return e.earliestFree === undefined
         ? 'Account pool: above the threshold, but no other account is free; the pane keeps working'

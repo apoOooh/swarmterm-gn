@@ -18,6 +18,8 @@ describe('pool notifications', () => {
     expect(rotationAlerts(DEFAULT_NOTIFICATION_PREFS, { kind: 'exhausted' })).toBe(true)
     expect(rotationAlerts(off, { kind: 'available' })).toBe(false)
     expect(rotationAlerts(off, { kind: 'resume-failed', error: 'x' })).toBe(true)
+    expect(rotationAlerts(off, { kind: 'not-warned' })).toBe(true)
+    expect(rotationTitle({ kind: 'not-warned' })).toContain('could not be told to wrap up')
     expect(rotationTitle({ kind: 'available' })).toBe('Account pool: an account is free again')
   })
   it('reports a full pool on the "all accounts used up" switch (SWA-119)', () => {

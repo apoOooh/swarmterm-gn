@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AccountPool } from '@/tauri/accounts'
-import type { HandoffDeliveryOptions } from '@/lib/handoff-delivery'
+import type { HandoffDeliveryCallbacks, HandoffDeliveryOptions } from '@/lib/handoff-delivery'
 
 const fakes = vi.hoisted(() => ({
   arm: vi.fn(async () => ({ handoffDir: 'C:/handoffs/session' })),
@@ -8,6 +8,7 @@ const fakes = vi.hoisted(() => ({
   claim: vi.fn(async () => 'notice'),
   spawn: vi.fn(() => 'g'),
   cancel: vi.fn(),
+  log: vi.fn(),
   deliver: vi.fn((..._args: unknown[]): (() => void) => () => fakes.cancel())
 }))
 vi.mock('@/lib/terminal-registry', () => ({
@@ -18,6 +19,7 @@ vi.mock('@/lib/terminal-registry', () => ({
 vi.mock('@/tauri/pool', () => ({
   poolWrapupArm: fakes.arm, poolWrapupDisarm: fakes.disarm, poolWrapupClaim: fakes.claim
 }))
+vi.mock('@/tauri/diagnostics', () => ({ poolLog: fakes.log }))
 vi.mock('@/lib/handoff-delivery', () => ({ deliverHandoffBrief: fakes.deliver }))
 vi.mock('./pool-rotation-runtime', () => ({ dropPoolPending: vi.fn(), notifyPool: vi.fn() }))
 
@@ -65,11 +67,22 @@ describe('wrap-up runtime', () => {
     expect(rotation()).toMatchObject({ phase: 'preparing', spawnId: 'g', sessionId })
     const options = fakes.deliver.mock.calls[0][5] as HandoffDeliveryOptions
     expect(options.pool).toBe(true)
+    expect(fakes.log).toHaveBeenCalledWith('t', 'notice-armed', { folder: true })
     expect(await options.beforePaste!()).toBe('notice')
     expect(fakes.claim).toHaveBeenCalledWith('t', 'g', sessionId, rotation()?.cycleKey)
     usage(10)
     expect(options.valid!()).toBe(false)
     expect(await options.beforePaste!()).toBeNull()
+  })
+
+  it('logs how the notice reached the agent', async () => {
+    tickPoolWrapup()
+    await Promise.resolve()
+    tickPoolWrapup()
+    const callbacks = fakes.deliver.mock.calls[0][3] as HandoffDeliveryCallbacks
+    callbacks.delivered(Date.now())
+    expect(rotation()).toMatchObject({ noticeVia: 'prompt' })
+    expect(fakes.log).toHaveBeenLastCalledWith('t', 'notice-sent', { via: 'prompt' })
   })
 
   it.each(['reset', 'usage', 'session', 'spawn', 'deleted', 'nonmember', 'failed read', 'target gone'])(

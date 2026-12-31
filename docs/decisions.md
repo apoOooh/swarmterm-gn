@@ -3,6 +3,17 @@
 Decisions made by the maintainer that every contributor follows. Newest
 first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
+## 2026-12-31
+
+- **A pool never moves a pane in silence** (user). When the wrap-up request
+  cannot reach the agent, the pane still moves after the 3-minute fallback,
+  so it does not run into the hard limit, and a notification says that the
+  agent was not told. Every switch and every refused pick,
+  manual ones included, is logged.
+- **A Claude Code pane without a turn can change account** (user). There is
+  no conversation to lose, so a missing transcript is no error. After a turn,
+  or without proof that there was none, a missing transcript still stops it.
+
 ## 2026-12-30
 
 - **Review focus and spacing throughout Remote** (user). Check screenshots

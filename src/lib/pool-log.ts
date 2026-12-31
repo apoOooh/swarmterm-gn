@@ -1,10 +1,14 @@
 /**
- * One line of the pool rotation trail (diagnostics/pool-rotation.log,
+ * One line of the account switch trail (diagnostics/pool-rotation.log,
  * release builds too): which pane, what happened, and plain enums/numbers.
  * Never a prompt, a draft or a token: callers pass hold/drop reasons,
  * phases and durations only, and strings are cut short here as a guard.
  */
-export type PoolLogEvent = 'queued' | 'held' | 'switched' | 'dropped' | 'failed' | 'bound-reached'
+export type PoolLogEvent = 'queued' | 'held' | 'switched' | 'dropped' | 'failed' | 'bound-reached' |
+  /** The wrap-up notice: armed, handed to the agent (`via`), or never out. */
+  'notice-armed' | 'notice-sent' | 'notice-undelivered' |
+  /** Moved, but the pane is in another conversation: no continue prompt. */
+  'continue-skipped'
 
 export type PoolLogValue = string | number | boolean | null
 

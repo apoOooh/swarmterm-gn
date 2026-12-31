@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [1.37.10] - 2026-12-31
+
+### Accounts
+
+- Automatic pool switches are announced again, and the agent gets its prompt to continue on the new account. Restarting the pane could discard the finished switch before it was recorded. It also continues in the copy Claude Code makes for another login when Swarmterm answers that question. If you answer it yourself, a notification says that no prompt was sent.
+- If the agent cannot be asked to wrap up before a pool switch, for example because of unsent text in its input box, a notification now says so. The pane still moves once it is idle.
+- A new Claude Code pane can change account before its first message. It failed with "Conversation unavailable". A pane whose conversation has started but has no transcript still stays on its account.
+- The local account switch log now includes manual switches and whether the agent received the wrap-up request.
+
 ## [1.37.9] - 2026-12-31
 
 ### Remote chat

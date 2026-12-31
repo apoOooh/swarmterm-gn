@@ -5,8 +5,10 @@ export const poolEvents = {
   switched: 'switched', failed: 'failed', unverified: 'unverified', exhausted: 'exhausted',
   'no-target': 'noTarget', available: 'available', resumed: 'resumed', 'resume-failed': 'resumeFailed',
   'continue-not-sent': 'continueFailed',
-} as const satisfies Record<RotationEvent['kind'], string>
-export type AccountEvent = typeof poolEvents[keyof typeof poolEvents] | 'last' | 'paused' |
+  // Desktop only: `switched` or `failed` follows and is what a phone acts on.
+  'not-warned': undefined,
+} as const satisfies Record<RotationEvent['kind'], string | undefined>
+export type AccountEvent = NonNullable<typeof poolEvents[keyof typeof poolEvents]> | 'last' | 'paused' |
   'login' | 'billing' | 'stale' | 'fresh' | 'fiveWarn' | 'weekWarn' | 'fiveLimit' | 'weekLimit' | 'fiveReset' | 'weekReset'
 export type AlertChange = { event: AccountEvent; from?: number; to?: number }
 type Reading = { at: number; cycle: number; high: number; reset?: number }

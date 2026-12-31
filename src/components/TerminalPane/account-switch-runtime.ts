@@ -7,13 +7,15 @@ import { runningSubagents } from '@/lib/subagent-count'
 import { DEFAULT_TEMPLATE_ID } from '@/lib/templates'
 import { getKeyEventCount, getRemoteInput, getRemoteScreen, getTerminalAccountId, getTerminalAgentId, getTerminalGeneration, getTerminalSpawnId, getTerminalStatus, isTerminalMounted, paneHasPromptDraft, readScreenText } from '@/lib/terminal-registry'
 import { answerOwnershipDialog } from '@/lib/account-ownership-answer'
+import { readOwnershipDialog, readShareConsent } from '@/lib/account-ownership-dialog'
 import { devLog } from '@/lib/dev-log'
 import { poolLog } from '@/tauri/diagnostics'
-import { poolErrorClass } from '@/lib/pool-log'
+import { poolErrorClass, type PoolLogValue } from '@/lib/pool-log'
+import { clearSessionTurns, noteSessionReported, noteSessionTurn, pruneSessionTurns, sessionUnused } from '@/lib/session-turns'
 import { HOLD_RECHECK_MS } from '@/lib/war-room-delivery'
 import { matchesClaudeRecipient, onAgentSession, transferAgentSession } from '@/tauri/sessions'
 import { isTerminalAgentAlive, writeTerminalChecked } from '@/tauri/terminal'
-import { onAgentSubagent } from '@/tauri/agent-state'
+import { onAgentHook, onAgentSubagent } from '@/tauri/agent-state'
 import { useAgentStateStore } from '@/store/agent-state-store'
 import { selectFocusedTerminalId, useAppStore } from '@/store/app-store'
 import { useNotificationCenterStore } from '@/store/notification-center-store'
@@ -109,12 +111,20 @@ export const accountSwitchDeps: SwitchDeps = {
       (!expected.toIdentity || current.toIdentity === expected.toIdentity)
   },
   transfer: transferAgentSession,
+  // A resumed conversation had turns, whatever this process reported so far.
+  unused: (p) => p.agentId === 'claude-code' && findPane(p.terminalId)?.resumeSessionId !== p.sessionId &&
+    sessionUnused(p.terminalId, getTerminalSpawnId(p.terminalId), p.sessionId),
   apply: (p, carried) => {
     // The env must be in place before the leaf changes: the pane's respawn
     // effect runs on that change and takes it.
     const env = resumeEnv(readResumeAfterSwitch(window.localStorage), p.agentId, carried)
     usePendingSwitchStore.getState().setRespawnEnv(p.terminalId, env)
     const fromGeneration = getTerminalGeneration(p.terminalId)
+    // Record the outcome BEFORE the leaf changes. The respawn runs in a
+    // microtask and resets the detector; a rotation still in `waiting-idle`
+    // would then see the pane on another account and discard the finished
+    // switch: no log line, no notification, no continue prompt.
+    settle(p, carried ? { kind: 'switched' } : { kind: 'switched', fresh: true })
     useAppStore.getState().setPaneAccount(p.leafId, p.to, carried)
     // Same opt-out as the resume thresholds: "ask" leaves every question to the user.
     // A login first discovered after the transfer cannot stand in for the
@@ -160,6 +170,38 @@ export function setPoolTargetCheck(fn: ((p: PendingSwitch) => boolean) | undefin
 // what the new PTY opened. Only its own authenticated hook can tell us.
 const observingOwner = new Map<string, (spawn: string, session: string) => void>()
 
+/** Claude copies a session of another login under a new id. Only our own
+ *  answer to its dialog, on the same process and soon after, ties that id to
+ *  the carried session: a `/clear` looks the same from outside. */
+const COPY_WAIT_MS = 30_000
+/** The resumed CLI reports its session before it draws the dialog. */
+const DIALOG_GRACE_MS = 3_000
+const copies = new Map<string, { spawnId: string; from: string; until: number }>()
+type SessionCopyObserver = (terminalId: string, spawnId: string, from: string, to: string) => void
+let copyObserver: SessionCopyObserver | undefined
+
+export function setSessionCopyObserver(fn: SessionCopyObserver | undefined): void {
+  copyObserver = fn
+}
+
+/** May the resumed CLI still move to a copy of the session? Yes while the
+ *  dialog may yet come, while it is on screen (whoever answers it), and from
+ *  our answer until the CLI names the copy. */
+export function sessionCopyPending(terminalId: string, resumedAt: number): boolean {
+  if (Date.now() - resumedAt < DIALOG_GRACE_MS) return true
+  const screen = readScreenText(terminalId, true)
+  if (readOwnershipDialog(screen) !== null || readShareConsent(screen) !== null) return true
+  const c = copies.get(terminalId)
+  return c !== undefined && Date.now() < c.until && c.spawnId === getTerminalSpawnId(terminalId)
+}
+
+function noteSessionCopy(terminalId: string, spawnId: string, sessionId: string): void {
+  const c = copies.get(terminalId)
+  if (c === undefined || (c.spawnId === spawnId && c.from === sessionId)) return
+  copies.delete(terminalId)
+  if (c.spawnId === spawnId && Date.now() < c.until) copyObserver?.(terminalId, spawnId, c.from, sessionId)
+}
+
 function answerOwnership(terminalId: string, fromGeneration: number | undefined, sessionId: string, accountId: string | undefined, expected: string): Promise<void> {
   let observed: { spawn: string; session: string } | undefined
   const observe = (spawn: string, session: string): void => {
@@ -191,6 +233,7 @@ function answerOwnership(terminalId: string, fromGeneration: number | undefined,
         getTerminalAgentId(terminalId) === leaf.agentId && getTerminalAccountId(terminalId) === accountId
     },
     write: (spawnId, data) => writeTerminalChecked(terminalId, spawnId, data),
+    copying: (spawnId) => copies.set(terminalId, { spawnId, from: sessionId, until: Date.now() + COPY_WAIT_MS }),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     now: Date.now
   }).then((outcome) => devLog('account-switch.ownership', { terminalId, fromGeneration, ...outcome }))
@@ -233,8 +276,8 @@ function settle(p: PendingSwitch, outcome: SwitchOutcome): void {
   const store = usePendingSwitchStore.getState()
   // A pick during the copy replaced or cancelled this switch: its outcome is stale.
   if (store.byId[p.terminalId] !== p) return
+  logOutcome(p, outcome, store.hold[p.terminalId] ?? null)
   if (p.source === 'pool' && poolObserver !== undefined) {
-    logPoolOutcome(p, outcome, store.hold[p.terminalId] ?? null)
     if (outcome.kind === 'held') store.setHold(p.terminalId, outcome.hold)
     else if (outcome.kind === 'failed') store.fail(p.terminalId, outcome.error)
     else if (outcome.kind !== 'stale') store.drop(p.terminalId)
@@ -263,21 +306,23 @@ function settle(p: PendingSwitch, outcome: SwitchOutcome): void {
   }
 }
 
-/** Release-build trail of a pool switch (diagnostics/pool-rotation.log):
+/** Release-build trail of every switch (diagnostics/pool-rotation.log), the
+ *  user's own picks included, or a pane changes account without a trace:
  *  hold CHANGES only, so the 2 s recheck does not flood it. */
-function logPoolOutcome(p: PendingSwitch, outcome: SwitchOutcome, prevHold: string | null): void {
+function logOutcome(p: PendingSwitch, outcome: SwitchOutcome, prevHold: string | null): void {
+  const by: Record<string, PoolLogValue> = p.source === 'user' ? { source: 'user' } : {}
   switch (outcome.kind) {
     case 'held':
-      if (outcome.hold !== prevHold) poolLog(p.terminalId, 'held', { hold: outcome.hold })
+      if (outcome.hold !== prevHold) poolLog(p.terminalId, 'held', { hold: outcome.hold, ...by })
       return
     case 'switched':
-      poolLog(p.terminalId, 'switched', { waitedS: Math.round((Date.now() - p.queuedAt) / 1000) })
+      poolLog(p.terminalId, 'switched', { waitedS: Math.round((Date.now() - p.queuedAt) / 1000), ...(outcome.fresh ? { fresh: true } : {}), ...by })
       return
     case 'dropped':
-      poolLog(p.terminalId, 'dropped', { reason: outcome.reason })
+      poolLog(p.terminalId, 'dropped', { reason: outcome.reason, ...by })
       return
     case 'failed':
-      poolLog(p.terminalId, 'failed', { error: poolErrorClass(outcome.error) })
+      poolLog(p.terminalId, 'failed', { error: poolErrorClass(outcome.error), ...by })
       return
     case 'stale':
       return
@@ -318,6 +363,7 @@ export function requestAccountSwitch(terminalId: string, to: string | undefined,
     if (leaf.accountId === to) return
     if (joinPoolId !== undefined) useAppStore.getState().setPanePool(leaf.id, undefined)
     const reason = 'Wait for the running agent to report its current conversation before switching accounts.'
+    poolLog(terminalId, 'failed', { error: 'not-ready', source: 'user' })
     store.fail(terminalId, reason)
     notify(terminalId, reason)
     return
@@ -329,13 +375,18 @@ export function requestAccountSwitch(terminalId: string, to: string | undefined,
     if (remote || joinPoolId !== undefined || switchHold(snapshot(terminalId), Date.now()) !== null) {
       if (joinPoolId !== undefined) useAppStore.getState().setPanePool(leaf.id, undefined)
       const reason = 'Wait for the pane to be idle with an empty input or start a conversation before switching.'
+      poolLog(terminalId, 'failed', { error: 'not-ready', source: 'user' })
       store.fail(terminalId, reason)
       notify(terminalId, reason)
       return
     }
-    if (pending) store.drop(terminalId)
+    if (pending) {
+      logOutcome(pending, { kind: 'dropped', reason: 'cancelled' }, null)
+      store.drop(terminalId)
+    }
     store.dismissError(terminalId)
     store.setRespawnEnv(terminalId, undefined)
+    poolLog(terminalId, 'switched', { waitedS: 0, fresh: true, source: 'user' })
     useAppStore.getState().setPaneAccount(leaf.id, to)
     return
   }
@@ -365,6 +416,7 @@ export function requestAccountSwitch(terminalId: string, to: string | undefined,
     },
     hold
   )
+  poolLog(terminalId, 'queued', { hold, source: 'user' })
   tickAccountSwitches()
 }
 
@@ -416,9 +468,11 @@ export function cancelAccountSwitch(terminalId: string): void {
   const store = usePendingSwitchStore.getState()
   const p = store.byId[terminalId]
   store.drop(terminalId)
-  if (p) abandonJoin(p)
+  if (p) {
+    logOutcome(p, { kind: 'dropped', reason: 'cancelled' }, null)
+    abandonJoin(p)
+  }
   if (p?.source === 'pool') {
-    poolLog(terminalId, 'dropped', { reason: 'cancelled' })
     poolObserver?.(p, { kind: 'dropped', reason: 'cancelled' })
   }
 }
@@ -468,14 +522,24 @@ export function useAccountSwitchScheduler(): void {
         if (cur.byId[p.terminalId] !== prev.byId[p.terminalId]) void attempt(p)
       }
     })
+    // The first `working` hook of a session is its first turn (session-turns).
+    const unlistenHook = onAgentHook((e) => {
+      if (e.signal === 'working') noteSessionTurn(e.terminalId)
+    })
     // Only a different session ends the old one's subagents (subagent-store).
     const unlistenSession = onAgentSession((e) => {
       if (e.spawnId === getTerminalSpawnId(e.terminalId) && getTerminalStatus(e.terminalId).kind === 'running') {
         if (e.agentId === 'claude-code') observingOwner.get(e.terminalId)?.(e.spawnId, e.sessionId)
+        noteSessionReported(e.terminalId, e.spawnId, e.sessionId, e.agentId === 'claude-code' && e.fresh === true)
+        noteSessionCopy(e.terminalId, e.spawnId, e.sessionId)
         useSubagentStore.getState().noteSession(e.terminalId, e.sessionId)
       }
     })
-    const timer = window.setInterval(tickAccountSwitches, HOLD_RECHECK_MS)
+    const timer = window.setInterval(() => {
+      for (const id of copies.keys()) if (!findPane(id)) copies.delete(id)
+      pruneSessionTurns((id) => findPane(id) !== undefined)
+      tickAccountSwitches()
+    }, HOLD_RECHECK_MS)
     // Only state changes of panes with a queued switch re-run the gate (it
     // reads the screen for a draft); everything else waits for the timer.
     const unsubscribe = useAgentStateStore.subscribe((cur, prev) => {
@@ -488,8 +552,11 @@ export function useAccountSwitchScheduler(): void {
       unsubscribe()
       unsubscribeSubagents()
       observingOwner.clear()
+      copies.clear()
+      clearSessionTurns()
       void unlisten.then((fn) => fn())
       void unlistenSession.then((fn) => fn())
+      void unlistenHook.then((fn) => fn())
     }
   }, [])
 }

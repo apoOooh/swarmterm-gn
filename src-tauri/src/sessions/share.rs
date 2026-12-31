@@ -738,6 +738,24 @@ mod tests {
     }
 
     #[test]
+    fn transfer_carries_nothing_from_a_file_without_a_turn() {
+        let root = tempfile::tempdir().unwrap();
+        let (a, b) = (root.path().join("a"), root.path().join("b"));
+        let rel = format!("projects/C--x/{ID}.jsonl");
+        let settings =
+            format!("{{\"type\":\"mode\",\"mode\":\"normal\",\"sessionId\":\"{ID}\"}}\n");
+        fs::create_dir_all(&b).unwrap();
+        write(&a.join(&rel), &settings);
+        assert_eq!(transfer("claude-code", ID, &a, &b), Ok(false));
+        assert!(!b.join(&rel).exists());
+        write(&a.join(&rel), &format!("{settings}{}", claude()));
+        assert_eq!(transfer("claude-code", ID, &a, &b), Ok(true));
+        // A row that is no record at all is damage, not an unused session.
+        write(&a.join(&rel), &format!("{settings}{{}}\n"));
+        assert!(transfer("claude-code", ID, &a, &b).is_err());
+    }
+
+    #[test]
     fn transfer_between_shared_codex_homes_needs_a_rollout() {
         let root = tempfile::tempdir().unwrap();
         let a = root.path().join("a");

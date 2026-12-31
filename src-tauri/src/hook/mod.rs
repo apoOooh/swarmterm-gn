@@ -101,6 +101,9 @@ pub struct HookInput {
     pub hook_event_name: String,
     #[serde(default)]
     pub notification_type: Option<String>,
+    /// SessionStart: `startup`, `resume`, `clear` or `compact`. Only compared.
+    #[serde(default, deserialize_with = "lenient_string")]
+    pub source: Option<String>,
     /// SWA-58: the turn this event belongs to (Claude Code 2.1+).
     #[serde(default)]
     pub prompt_id: Option<String>,
@@ -721,6 +724,11 @@ pub struct HookBody {
     /// Claude also sends Forget at SessionEnd. Older senders omit this bit.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub session_start: bool,
+    /// A main-session Claude start whose conversation has no turn yet
+    /// (`source` = `startup` | `clear`; `resume` and `compact` continue one).
+    /// An app older than this field rejects such a body (unknown field).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fresh: bool,
     pub signal: Signal,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionMetadata>,
@@ -764,6 +772,9 @@ pub struct AgentSessionEvent {
     pub agent_id: String,
     pub session_id: String,
     pub at_ms: u64,
+    /// `HookBody::fresh`: this report proves the session has no turn yet.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub fresh: bool,
 }
 
 impl SessionMetadata {
@@ -955,6 +966,11 @@ pub fn hook_body(
         session_start: input.hook_event_name == "SessionStart"
             && input.agent_id.is_none()
             && session.is_some(),
+        fresh: agent_id == "claude-code"
+            && input.hook_event_name == "SessionStart"
+            && input.agent_id.is_none()
+            && session.is_some()
+            && matches!(input.source.as_deref(), Some("startup" | "clear")),
         signal,
         session,
         turn,
@@ -1150,6 +1166,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_new_main_claude_conversation_is_fresh() {
+        let fresh = |agent: &str, event: &str, source: serde_json::Value, sub: bool| {
+            let mut input: HookInput = serde_json::from_value(serde_json::json!({
+                "hook_event_name": event,
+                "session_id": "11111111-2222-4333-8444-555555555555",
+                "source": source
+            }))
+            .unwrap();
+            input.agent_id = sub.then_some(serde::de::IgnoredAny);
+            hook_body(agent, &input, Some("spawn".into())).is_some_and(|b| b.fresh)
+        };
+        for source in ["startup", "clear"] {
+            assert!(fresh("claude-code", "SessionStart", source.into(), false));
+            assert!(!fresh("claude-code", "SessionStart", source.into(), true));
+            assert!(!fresh(
+                "claude-code",
+                "UserPromptSubmit",
+                source.into(),
+                false
+            ));
+            assert!(!fresh("codex", "SessionStart", source.into(), false));
+        }
+        for source in [
+            "resume".into(),
+            "compact".into(),
+            "new".into(),
+            serde_json::json!(1),
+            serde_json::Value::Null,
+        ] {
+            assert!(!fresh("claude-code", "SessionStart", source, false));
+        }
+        // Older senders omit the bit: no proof.
+        let legacy: HookBody = serde_json::from_str(r#"{"signal":"forget"}"#).unwrap();
+        assert!(!legacy.fresh);
+        assert!(serde_json::to_value(legacy).unwrap().get("fresh").is_none());
+    }
+
+    #[test]
     fn only_a_main_session_start_can_request_queue_guidance() {
         for agent in ["claude-code", "codex"] {
             let input = |event: &str| {
@@ -1246,6 +1300,7 @@ mod tests {
             agent_id: "codex".into(),
             session_id: input.session_id.unwrap(),
             at_ms: 42,
+            fresh: false,
         })
         .unwrap();
         assert_eq!(
@@ -1431,6 +1486,7 @@ mod tests {
             account_issue: None,
             tool_session: None,
             session_start: false,
+            fresh: false,
         };
         let wire = serde_json::to_string(&body).unwrap();
         assert!(!wire.contains("Geheimer"));
@@ -1512,6 +1568,7 @@ mod tests {
                 account_issue: None,
                 tool_session: None,
                 session_start: false,
+                fresh: false,
             };
             let wire = serde_json::to_string(&body).unwrap();
             assert!(!wire.contains("SECRET"), "{wire}");
@@ -1615,6 +1672,7 @@ mod tests {
             account_issue: None,
             tool_session: None,
             session_start: false,
+            fresh: false,
         })
         .unwrap();
         assert!(!wire.contains("Geheim"));
