@@ -576,8 +576,21 @@
   overflow-wrap: anywhere;
   overflow: hidden;
 }
+/* Mark the current workspace separately from the keyboard focus outline.
+   Some touch devices keep :hover on the toggle after collapsing a card. */
 .workspace-directory .card[data-current] {
-  border-color: var(--accent);
+  background: #192f2d;
+}
+.workspace-directory .card[data-current] .workspace-name {
+  color: var(--accent);
+}
+.workspace-head h2 button:hover {
+  border-color: transparent;
+}
+@media (hover: hover) and (pointer: fine) {
+  .workspace-head h2 button:hover {
+    background-color: #ffffff0a;
+  }
 }
 .workspace-directory .card[data-saved] .workspace-head {
   padding-right: 4px;

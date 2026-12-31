@@ -230,7 +230,7 @@ export async function phone(t, browser, options = {}) {
     viewport: { width: 390, height: 844 },
     // Firefox supports touch and a narrow viewport but not mobile layout emulation.
     ...(browser.browserType().name() === 'firefox' ? {} : { isMobile: true }),
-    hasTouch: true,
+    hasTouch: options.hasTouch ?? true,
     serviceWorkers: 'block',
   })
   context.setDefaultTimeout(15000)

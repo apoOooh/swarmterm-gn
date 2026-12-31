@@ -4,6 +4,8 @@
 
 ### Remote settings
 
+- Collapsing the current workspace now highlights its name without leaving
+  a double border after a tap. Keyboard focus remains visible.
 - General and Notifications now have separate tabs. Adjust app text with a
   slider or step buttons. Chat and the workspace list can follow the app
   or use independent sizes. Existing larger chat sizes carry over.
