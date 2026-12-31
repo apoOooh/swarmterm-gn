@@ -6,6 +6,7 @@
 
 ### Remote chat
 
+- The message box, its rounded border and the Send button stay above the phone’s navigation area after sending or dismissing the keyboard.
 - The session title and controls stay visible when the mobile keyboard shifts the page. The chat follows the visible screen when you rotate the phone or return to the app, while pinch zoom stays under your control.
 
 This fix is in the Remote web app. If you host your own gateway, rebuild and deploy the web assets. The Windows installer alone does not update the phone site.

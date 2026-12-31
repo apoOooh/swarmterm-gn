@@ -64,7 +64,10 @@ body {
    pan the entire chat behind the phone's status bar. */
 #root:has(.session-bar) {
   position: fixed;
-  inset: var(--viewport-top, 0px) 0 auto;
+  /* During keyboard dismissal the visual viewport can briefly extend
+     past the layout viewport. Keep both bars within the smaller area. */
+  max-height: 100dvh;
+  inset: clamp(0px, var(--viewport-top, 0px), 100dvh - var(--height, 100dvh)) 0 auto;
 }
 :where(#root) > section {
   flex: 1;
