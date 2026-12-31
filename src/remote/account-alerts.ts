@@ -182,7 +182,7 @@ export function startAccountAlerts() {
     if (!e) return clear(slot)
     const event = e.kind === 'exhausted' && !e.resumeAt &&
       usePoolRotationStore.getState().get(tid)?.waitMode === 'notify' ? 'paused' : poolEvents[e.kind]
-    emit(key, { event }, slot, tid)
+    if (event) emit(key, { event }, slot, tid)
   })
   observeLimitAlerts((id, window, identity, until) => {
     const key = accountUsageKey('claude-code', id)

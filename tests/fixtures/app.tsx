@@ -21,6 +21,8 @@ const unavailableAgents = new Set<string>()
 const unavailableAccountDirs = new Set<string>()
 const defaultNames: Record<string, string> = {}
 const accounts: { id: string; agentId: string; name: string; configDir: string }[] = []
+const pools: Record<string, unknown>[] = []
+const poolLines: Record<string, unknown>[] = []
 const mcpConfigurations: Record<string, Record<string, 'configured' | 'conflict'>> = {}
 const mcpWrites: Record<string, any>[] = []
 const tasks = {
@@ -66,7 +68,8 @@ mockIPC(async (command, raw) => {
   if (command === 'get_account_status') return { state: 'connected', identity: args.accountId ?? 'a'.repeat(64) }
   if (command === 'get_default_account_names') return { ...defaultNames }
   if (command === 'set_default_account_name') { const name = String(args.name ?? '').trim(); if (name) defaultNames[args.agentId] = name; else delete defaultNames[args.agentId]; return { ...defaultNames } }
-  if (command === 'list_account_pools') return { pools: [], blocks: {} }
+  if (command === 'list_account_pools') return { pools: structuredClone(pools), blocks: {} }
+  if (command === 'diagnostics_pool_log') { poolLines.push(JSON.parse(args.line)); return }
   if (command === 'delete_agent_account') { const index = accounts.findIndex(account => account.id === args.id); if (index >= 0) accounts.splice(index, 1); return }
   if (command === 'inspect_account_mcp') { const configured = mcpConfigurations[`${args.agentId}:${args.accountId ?? ''}`] ?? {}; return { version: 1, entries: ['playwright', 'github', 'context7', 'filesystem', 'memory', 'sequential-thinking', 'fetch'].map(id => ({ id, status: configured[id] ?? 'available' })) } }
   // Settings → MCP renders Swarmterm's own switches above the catalogue (SWA-30).
@@ -144,6 +147,8 @@ mockIPC(async (command, raw) => {
 const { useAppStore } = await import('../../src/store/app-store')
 const { usePendingSwitchStore } = await import('../../src/store/pending-switch-store')
 const { useAgentAccountsStore } = await import('../../src/store/agent-accounts-store')
+const { useAgentStateStore } = await import('../../src/store/agent-state-store')
+const { useAccountPoolStore } = await import('../../src/store/account-pool-store')
 const { useDocumentStore } = await import('../../src/store/document-store')
 const { useExplorerStore } = await import('../../src/store/explorer-store')
 const { useAppearanceStore } = await import('../../src/store/appearance-store')
@@ -161,7 +166,7 @@ function output(id: string, text: string, replay?: { cols: number; rows: number 
   const frame = new Uint8Array([...body, ...header, header.length & 255, header.length >> 8, replay ? 1 : 0])
   ;(terminals.get(id)!.channel as { onmessage: (raw: ArrayBuffer) => void }).onmessage(frame.buffer)
 }
-Object.assign(window, { fixture: { output, sizes, counters, tasks, admin, accounts, mcpConfigurations, mcpWrites, files, missingSessions, unavailableAgents, unavailableAccountDirs, emit, useAppStore, usePendingSwitchStore, useAgentAccountsStore, useDocumentStore, useExplorerStore, useAppearanceStore,
+Object.assign(window, { fixture: { output, sizes, counters, tasks, admin, accounts, pools, poolLines, useAccountPoolStore, useAgentStateStore, mcpConfigurations, mcpWrites, files, missingSessions, unavailableAgents, unavailableAccountDirs, emit, useAppStore, usePendingSwitchStore, useAgentAccountsStore, useDocumentStore, useExplorerStore, useAppearanceStore,
   change: async (path: string, content: string) => { const e = files[path]; e.content = content; e.version!++; await changes(path.startsWith('/worktree/') ? 'worktree' : 'project', [path]) },
   setNativeFiles: (paths: string[]) => { nativeFiles = paths }, textClipboard: () => textClipboard } })
 const { default: App } = await import('../../src/App')

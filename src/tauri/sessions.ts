@@ -10,7 +10,8 @@ import type { SavedWorkspaceInspection } from '@/lib/saved-workspace-restore'
 export const listAgentSessions = (folder: string, accountId?: string): Promise<AgentSessionEntry[]> =>
   invoke('list_agent_sessions', { folder, accountId })
 
-export interface AgentSessionEvent { terminalId: string; spawnId: string; agentId: string; sessionId: string; atMs: number }
+/** `fresh`: Claude started a new conversation (start, `/clear`): no turn yet. */
+export interface AgentSessionEvent { terminalId: string; spawnId: string; agentId: string; sessionId: string; atMs: number; fresh?: boolean }
 export const onAgentSession = (handler: (e: AgentSessionEvent) => void): Promise<UnlistenFn> =>
   listen<AgentSessionEvent>('agent:session', event => handler(event.payload))
 export const inspectSavedWorkspace = (cwd: string, panes: Pick<SavedLeaf, 'cwd' | 'agentId' | 'sessionId' | 'accountId'>[]): Promise<SavedWorkspaceInspection> =>

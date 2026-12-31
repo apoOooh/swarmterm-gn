@@ -85,6 +85,10 @@ export interface PoolRotation {
   lastSwitchedAt?: number
   /** SWA-114: the resumed session reported in (phase `switching`). */
   resumedAt?: number
+  /** The id the resumed conversation continues under when Claude copied it
+   *  for another login. `sessionId` stays the original: the handoff folder
+   *  is named after it. */
+  copiedSessionId?: string
   /** The source or resumed agent already took up work. This survives a
    *  queued move falling back to a reset wait with a new start time. */
   continued?: boolean

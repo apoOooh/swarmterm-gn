@@ -143,7 +143,7 @@ session ids). By default, Swarmterm also records the open workspace IDs in
 sidebar order, the active workspace and the focused pane position in each
 workspace in WebView2 local storage. Turning off **Restore previous session
 on startup** clears this list. The saved layouts exclude terminal output, prompts, startup
-commands and unsaved editor buffers. Apart from the logs above and the account pool log (`pool-rotation.log`, reason codes only), release builds write no log files of their own (a debug-only developer log
+commands and unsaved editor buffers. Apart from the logs above and the account switch log (`pool-rotation.log`, automatic and manual switches, reason codes only), release builds write no log files of their own (a debug-only developer log
 exists behind the `SWARMTERM_DEV_LOG` variable, `src-tauri/src/devlog.rs`).
 
 A hang dump is a minidump of Swarmterm (thread list and stacks, no full heap). It can contain

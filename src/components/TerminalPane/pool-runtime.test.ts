@@ -16,6 +16,9 @@ import type { AgentLimitEvent } from '@/tauri/agent-state'
 import { requestAccountSwitch, requestPoolSwitch, tickAccountSwitches } from './account-switch-runtime'
 import { startPoolRotationRuntime, tickPoolRotations } from './pool-rotation-runtime'
 import { startPoolWaitRuntime } from './pool-wait-runtime'
+import { useAccountUsageStore } from '@/store/account-usage-store'
+import { NOTICE_FALLBACK_MS } from '@/lib/pool-switch'
+import { noteSessionReported, noteSessionTurn } from '@/lib/session-turns'
 
 // Real app, queue, rotation, account and detector stores. No terminal, live
 // account or IPC. Keep the two event feeds independent to exercise late edges.
@@ -23,12 +26,20 @@ const io = vi.hoisted(() => ({
   transfer: vi.fn(async (..._args: unknown[]) => true),
   deliver: vi.fn((..._args: unknown[]) => vi.fn()),
   notify: vi.fn(),
+  log: vi.fn(),
   refresh: vi.fn(async () => {}),
   setBlock: vi.fn(async () => {}),
   session: new Set<(e: AgentSessionEvent) => void>(),
   limit: new Set<(e: AgentLimitEvent) => void>(),
   spawn: 'old', generation: 1, account: 'a', status: 'running',
-  screen: '', draft: false, dialog: false
+  screen: '', draft: false, dialog: false, copying: false,
+  copied: undefined as ((t: string, spawn: string, from: string, to: string) => void) | undefined
+}))
+// The dialog that leads to a copy is covered by account-ownership-runtime.test.ts.
+vi.mock('./account-switch-runtime', async original => ({
+  ...await original<typeof import('./account-switch-runtime')>(),
+  sessionCopyPending: () => io.copying,
+  setSessionCopyObserver: (fn: typeof io.copied) => { io.copied = fn }
 }))
 
 vi.mock('@/lib/terminal-registry', () => ({
@@ -57,7 +68,7 @@ vi.mock('@/tauri/agent-state', () => ({
     return () => io.limit.delete(cb)
   }
 }))
-vi.mock('@/tauri/diagnostics', () => ({ poolLog: vi.fn() }))
+vi.mock('@/tauri/diagnostics', () => ({ poolLog: io.log }))
 vi.mock('@/lib/handoff-delivery', () => ({ deliverHandoffBrief: io.deliver }))
 vi.mock('@/store/notification-center-store', () => ({
   useNotificationCenterStore: { getState: () => ({ add: io.notify }) }
@@ -98,7 +109,18 @@ const wake = async () => {
 }
 const stops: (() => void)[] = []
 function start() {
-  stops.push(startPoolRotationRuntime(), startPoolWaitRuntime())
+  // TerminalPane respawns in a sync-lane effect: a microtask after the leaf
+  // changed account the old detector is reset and the new process is up.
+  const respawn = useAppStore.subscribe((cur, prev) => {
+    if (cur.workspaces === prev.workspaces || !cur.workspaces.length || !prev.workspaces.length) return
+    const to = leaf().accountId
+    if (to === io.account || collectLeaves(prev.workspaces[0].layout)[0].accountId === to) return
+    queueMicrotask(() => {
+      Object.assign(io, { account: to, generation: io.generation + 1, spawn: 'new' })
+      useAgentStateStore.getState().publish(id(), 'unknown', { paneWatched: false, nowMs: Date.now() })
+    })
+  })
+  stops.push(startPoolRotationRuntime(), startPoolWaitRuntime(), respawn)
 }
 function stop() {
   while (stops.length) stops.pop()!()
@@ -116,7 +138,7 @@ beforeEach(() => {
   vi.useFakeTimers()
   vi.setSystemTime(NOW)
   vi.clearAllMocks()
-  Object.assign(io, { spawn: 'old', generation: 1, account: 'a', status: 'running', screen: '', draft: false, dialog: false })
+  Object.assign(io, { spawn: 'old', generation: 1, account: 'a', status: 'running', screen: '', draft: false, dialog: false, copying: false })
   const data = new Map<string, string>([['swarmterm.resumeAfterSwitch', 'ask']])
   vi.stubGlobal('window', Object.assign(new EventTarget(), {
     setInterval, clearInterval,
@@ -127,6 +149,7 @@ beforeEach(() => {
   usePoolRotationStore.setState({ byId: {}, handlers: {} })
   usePendingSwitchStore.setState({ byId: {}, hold: {}, error: {} })
   useAgentStateStore.setState({ byId: {} })
+  useAccountUsageStore.setState({ byAccount: {} })
   // A changed identity requests an inventory reread. Keep this runtime
   // fixture on its in-memory inventory instead of invoking a live command.
   useAccountPoolStore.setState({ refresh: async () => {} })
@@ -284,6 +307,7 @@ describe('pool switch runtime', () => {
     expect(io.deliver).not.toHaveBeenCalled()
     expect(io.notify).not.toHaveBeenCalled()
     session()
+    agent('idle', NOW + 100)
     await flush()
     expect(io.deliver).toHaveBeenCalledOnce()
     const { valid } = io.deliver.mock.calls[0][5] as { valid: () => boolean }
@@ -381,6 +405,126 @@ describe('pool switch runtime', () => {
     await flush()
     expect(current()?.phase).toBe('idle')
     expect(io.deliver).not.toHaveBeenCalled()
+  })
+
+  const events = () => io.log.mock.calls.map(c => c[1])
+  const titles = () => io.notify.mock.calls.map(c => c[0].title as string)
+  /** A cycle whose notice waits in `preparing` since `ageMs`. */
+  function preparing(ageMs: number) {
+    const resetsAt = NOW / 1000 + 3600
+    useAccountUsageStore.setState({ byAccount: { 'claude-code:a': { at: NOW, identity: loginA, fiveHour: { pct: 95, resetsAt } } } })
+    rotations().setPhase(id(), 'preparing', { trigger: 'threshold', cycleKey: `a|five-hour|${resetsAt}`,
+      sessionId: 's', spawnId: 'old', fromAccount: 'a', handoffDir: 'C:/handoffs/s' }, NOW - ageMs)
+  }
+
+  it('records and announces a switch although the respawn resets the detector first', async () => {
+    start()
+    limit()
+    await flush()
+    expect(leaf().accountId).toBe('b')
+    expect(current()?.phase).toBe('switching')
+    expect(events()).toEqual(['queued', 'switched'])
+    session()
+    expect(titles()).toEqual([expect.stringMatching(/moved from .* to b/)])
+    agent('idle', NOW + 100)
+    await flush()
+    expect(io.deliver).toHaveBeenCalledOnce()
+  })
+
+  it.each(['copied', 'cleared'])('continues in the copy Claude makes for another login, never after /clear (%s)', async mode => {
+    start()
+    limit()
+    await flush()
+    session()
+    // Claude opens with its ownership dialog: a wait, not work.
+    agent('blocked', NOW + 100)
+    io.copying = true
+    agent('idle', NOW + 200)
+    await flush()
+    expect(io.deliver).not.toHaveBeenCalled()
+    expect(current()?.phase).toBe('switching')
+    update({ sessionId: 'copy' })
+    io.copying = false
+    if (mode === 'copied') io.copied!(id(), 'new', 's', 'copy')
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(current()?.phase).toBe('idle')
+    if (mode === 'copied') {
+      expect(io.deliver).toHaveBeenCalledOnce()
+      expect(delivery().options.valid!()).toBe(true)
+    } else {
+      expect(io.deliver).not.toHaveBeenCalled()
+      expect(titles().at(-1)).toContain('the pane is now in another conversation')
+      expect(events().at(-1)).toBe('continue-skipped')
+    }
+  })
+
+  it('says so when the pane moves although the agent was never told', async () => {
+    start()
+    preparing(NOTICE_FALLBACK_MS + 1)
+    io.draft = true
+    tickPoolRotations()
+    await flush()
+    expect(events()).toEqual(['notice-undelivered', 'queued'])
+    expect(titles()).toEqual([expect.stringContaining('could not be told to wrap up')])
+    io.draft = false
+    tickAccountSwitches()
+    await flush()
+    expect(leaf().accountId).toBe('b')
+    session()
+    agent('idle', NOW + 100)
+    await flush()
+    expect(io.deliver.mock.calls[0][2]).toContain('moved this session to another account')
+  })
+
+  it('does not claim a missing notice when the agent was told', async () => {
+    start()
+    preparing(NOTICE_FALLBACK_MS + 1)
+    rotations().patch(id(), { noticeAt: NOW - 60_000, handoffs: 'written' })
+    tickPoolRotations()
+    await flush()
+    expect(events()).toEqual(['queued', 'switched'])
+    expect(titles()).toEqual([])
+  })
+
+  it.each(['user', 'pool'] as const)('restarts a pane without any turn on the other account (%s)', async source => {
+    start()
+    io.transfer.mockResolvedValueOnce(false)
+    noteSessionReported(id(), 'old', 's', true)
+    if (source === 'user') requestAccountSwitch(id(), 'b')
+    else rotations().switchNow(id(), 'b')
+    await flush()
+    expect(leaf()).toMatchObject({ accountId: 'b', sessionId: undefined, resumeSessionId: undefined })
+    expect(usePendingSwitchStore.getState().error[id()]).toBeUndefined()
+    expect(io.log).toHaveBeenLastCalledWith(id(), 'switched', expect.objectContaining({ fresh: true }))
+    if (source === 'pool') {
+      expect(titles()).toEqual([expect.stringMatching(/moved from .* to b/)])
+      expect(current()?.phase).toBe('idle')
+      await vi.advanceTimersByTimeAsync(130_000)
+      expect(titles()).toHaveLength(1)
+    }
+  })
+
+  it.each(['turn', 'resumed', 'other process', 'no proof'])('still refuses a missing transcript that had content (%s)', async mode => {
+    start()
+    io.transfer.mockResolvedValueOnce(false)
+    noteSessionReported(id(), mode === 'other process' ? 'older' : 'old', 's', mode !== 'no proof')
+    if (mode === 'turn') noteSessionTurn(id())
+    if (mode === 'resumed') update({ resumeSessionId: 's' })
+    requestAccountSwitch(id(), 'b')
+    await flush()
+    expect(leaf()).toMatchObject({ accountId: 'a', sessionId: 's' })
+    expect(usePendingSwitchStore.getState().error[id()]).toContain('Conversation unavailable')
+    expect(io.log).toHaveBeenLastCalledWith(id(), 'failed', expect.objectContaining({ source: 'user' }))
+  })
+
+  it('logs a manual switch and its cancellation', async () => {
+    start()
+    io.draft = true
+    requestAccountSwitch(id(), 'b')
+    await flush()
+    requestAccountSwitch(id(), 'a')
+    expect(io.log.mock.calls.map(c => c.slice(1))).toEqual([
+      ['queued', { hold: 'draft', source: 'user' }], ['dropped', { reason: 'cancelled', source: 'user' }]])
   })
 
   it('never overrides an open dialog after the 15 minute detector timeout', async () => {

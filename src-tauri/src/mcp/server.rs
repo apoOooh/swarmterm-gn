@@ -849,6 +849,7 @@ async fn hook_handler(
                     agent_id: session.agent_id.clone(),
                     session_id: session.session_id.clone(),
                     at_ms: crate::warroom::now_ms(),
+                    fresh: body.fresh,
                 },
             );
         }
