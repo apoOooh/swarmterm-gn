@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.37.10] - 2026-12-31
+
 ### Accounts
 
 - Automatic pool switches are announced again, and the agent gets its prompt to continue on the new account. Restarting the pane could discard the finished switch before it was recorded. It also continues in the copy Claude Code makes for another login when Swarmterm answers that question. If you answer it yourself, a notification says that no prompt was sent.
