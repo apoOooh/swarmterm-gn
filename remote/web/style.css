@@ -60,6 +60,12 @@ body {
   flex-direction: column;
   height: var(--height, 100dvh);
 }
+/* The transcript scrolls independently. Focusing the composer must not
+   pan the entire chat behind the phone's status bar. */
+#root:has(.session-bar) {
+  position: fixed;
+  inset: var(--viewport-top, 0px) 0 auto;
+}
 :where(#root) > section {
   flex: 1;
   width: 100%;

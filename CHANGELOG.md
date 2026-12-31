@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Remote keeps the chat header and composer inside the visible screen when the phone keyboard shifts the page or the app resumes.
 ## [1.37.8] - 2026-12-31
 
 Changes since the last published release, 1.37.6, including local build 1.37.7.

@@ -31,6 +31,46 @@ async function selectedVisible(page, selector, text) {
 // Measurements use real nested controls, including the scrollable phone panel.
 // An element fitting the document can still extend beyond its own scrollport.
 export function registerLayout(mobile) {
+  mobile('chat header follows the visible viewport through keyboard movement and rotation', async ({ page }) => {
+    await open(page)
+    const field = page.locator('.composer textarea')
+    const fit = async (top, height, event) => {
+      await page.evaluate(({ top, height, event }) => {
+        Object.defineProperties(visualViewport, {
+          height: { configurable: true, value: height },
+          offsetTop: { configurable: true, value: top },
+        })
+        visualViewport.dispatchEvent(new Event(event))
+      }, { top, height, event })
+      const boxes = await page.evaluate(() => {
+        const rect = selector => document.querySelector(selector).getBoundingClientRect()
+        return [rect('.session-bar').top, rect('.session-heading b').top, rect('.composer').bottom]
+      })
+      assert.ok(Math.abs(boxes[0] - top) <= 1 && boxes[1] >= top &&
+        Math.abs(boxes[2] - top - height) <= 1, JSON.stringify({ top, height, boxes }))
+    }
+    for (const [width, height] of [[555, 814], [320, 680], [844, 390]]) {
+      await page.evaluate(() => { delete visualViewport.height; delete visualViewport.offsetTop })
+      await resize(page, width, height)
+      await field.fill('Keep this draft')
+      await fit(0, height - 122, 'resize')
+      await fit(15.5, height - 122, 'scroll')
+      await fit(37, height - 122, 'scroll')
+      await field.blur()
+      await fit(0, height, 'resize')
+      await page.evaluate(() => {
+        const spacer = document.createElement('div')
+        spacer.id = 'scroll-probe'
+        spacer.style.height = '100px'
+        document.body.append(spacer)
+        window.scrollTo(0, 15)
+      })
+      await fit(0, height, 'scroll')
+      await page.evaluate(() => { document.getElementById('scroll-probe').remove(); window.scrollTo(0, 0) })
+      assert.equal(await field.inputValue(), 'Keep this draft')
+    }
+  })
+
   for (const hasTouch of [true, false]) {
     mobile('collapsed workspace distinguishes selection from focus, touch ' + hasTouch, async ({ page }) => {
       const activate = element => hasTouch ? element.tap() : element.click()
