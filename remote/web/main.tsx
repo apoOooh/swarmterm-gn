@@ -26,12 +26,18 @@ const viewport = window.visualViewport
 function updateViewport() {
   if (viewport && viewport.scale !== 1) return
   const height = viewport?.height ?? window.innerHeight
+  if (height <= 0) return
+  // Keyboard panning can move the visual viewport without resizing it.
+  document.documentElement.style.setProperty('--viewport-top', Math.max(0, viewport?.offsetTop ?? 0) + 'px')
   document.documentElement.style.setProperty('--height', height + 'px')
   document.documentElement.classList.toggle('short-viewport', height <= 380)
   document.documentElement.classList.toggle('compact-viewport', height <= 480)
 }
 const resizeTarget = viewport ?? window
 resizeTarget.addEventListener('resize', updateViewport)
+viewport?.addEventListener('scroll', updateViewport)
+window.addEventListener('pageshow', updateViewport)
+document.addEventListener('visibilitychange', updateViewport)
 updateViewport()
 
 const logoutKey = 'remote.logout'

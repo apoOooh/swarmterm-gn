@@ -60,6 +60,15 @@ body {
   flex-direction: column;
   height: var(--height, 100dvh);
 }
+/* The transcript scrolls independently. Focusing the composer must not
+   pan the entire chat behind the phone's status bar. */
+#root:has(.session-bar) {
+  position: fixed;
+  /* During keyboard dismissal the visual viewport can briefly extend
+     past the layout viewport. Keep both bars within the smaller area. */
+  max-height: 100dvh;
+  inset: clamp(0px, var(--viewport-top, 0px), 100dvh - var(--height, 100dvh)) 0 auto;
+}
 :where(#root) > section {
   flex: 1;
   width: 100%;

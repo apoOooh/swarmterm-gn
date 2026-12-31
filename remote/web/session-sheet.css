@@ -219,7 +219,7 @@
 .composer:not(.expanded)::before {
   content: '';
   position: absolute;
-  inset: 7px 10px max(7px, calc(env(safe-area-inset-bottom) - 5px));
+  inset: 7px 10px calc(7px + env(safe-area-inset-bottom));
   border: 1px solid #323d4d;
   border-radius: 17px;
   background: var(--raised);
@@ -258,11 +258,11 @@
   opacity: 1;
 }
 .compact-viewport .composer:not(.expanded) {
-  padding-block: 7px max(7px, env(safe-area-inset-bottom));
-  min-height: calc(44px + 7px + max(7px, env(safe-area-inset-bottom)) + 1px);
+  padding-block: 7px calc(7px + env(safe-area-inset-bottom));
+  min-height: calc(44px + 7px + calc(7px + env(safe-area-inset-bottom)) + 1px);
 }
 .compact-viewport .composer:not(.expanded)::before {
-  inset-block: 3px max(3px, calc(env(safe-area-inset-bottom) - 4px));
+  inset-block: 3px calc(3px + env(safe-area-inset-bottom));
 }
 
 @media (max-width: 540px) {

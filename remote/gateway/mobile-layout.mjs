@@ -31,6 +31,114 @@ async function selectedVisible(page, selector, text) {
 // Measurements use real nested controls, including the scrollable phone panel.
 // An element fitting the document can still extend beyond its own scrollport.
 export function registerLayout(mobile) {
+  mobile('chat bars clear system insets after send and keyboard dismissal', async f => {
+    const { page } = f
+    if (page.context().browser().browserType().name() !== 'chromium') return
+    const cdp = await page.context().newCDPSession(page)
+    await page.setViewportSize({ width: 555, height: 828 })
+    await open(page)
+    const field = page.locator('.composer textarea')
+    await field.fill('Please verify the latest changes.')
+    await button(page, 'Send').tap()
+    await page.locator('.thread').getByLabel('Sent to pane').waitFor()
+    Object.assign(f.snapshot.workspaces[0].panes[1], { status: 'working', action: 'steer' })
+    await f.push(f.snapshot)
+    await button(page, 'Interrupt agent').waitFor()
+    const shots = process.env.REMOTE_BAR_SHOTS
+    for (const [width, height, top, bottom] of [
+      [555, 828, 0, 15], [320, 568, 24, 34], [412, 915, 36, 24], [844, 390, 0, 21], [640, 320, 0, 16],
+    ]) {
+      await page.setViewportSize({ width, height })
+      await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top, bottom } })
+      await page.evaluate(({ top, bottom }) => {
+        for (const [side, size] of Object.entries({ top, bottom })) {
+          const bar = document.getElementById('system-' + side) ?? document.body.appendChild(document.createElement('div'))
+          bar.id = 'system-' + side
+          bar.style.cssText = 'position:fixed;z-index:9999;left:0;right:0;background:#eee;' + side + ':0;height:' + size + 'px'
+        }
+      }, { top, bottom })
+      for (const extra of [0, bottom]) {
+        // At keyboard dismissal the visual viewport can still describe a
+        // taller area than the layout viewport for a frame.
+        await page.evaluate(extra => {
+          Object.defineProperty(visualViewport, 'height', { configurable: true, value: innerHeight + extra })
+          visualViewport.dispatchEvent(new Event('resize'))
+        }, extra)
+        if (shots) await page.screenshot({ path: shots + '/chat-' + width + '-' + extra + '.png', animations: 'disabled' })
+        const bounds = await page.evaluate(() => {
+          const footer = document.querySelector('.composer')
+          const title = document.querySelector('.session-heading b').getBoundingClientRect()
+          const controls = [...footer.querySelectorAll('button,textarea')].map(n => n.getBoundingClientRect()).filter(r => r.height)
+          const pill = footer.getBoundingClientRect().bottom - parseFloat(getComputedStyle(footer, '::before').bottom)
+          return { title: title.top, controls: Math.max(...controls.map(r => r.bottom)), pill }
+        })
+        assert.ok(bounds.title >= top && bounds.controls <= height - bottom && bounds.pill < height - bottom,
+          JSON.stringify({ width, height, top, bottom, extra, ...bounds }))
+        await page.evaluate(() => { delete visualViewport.height })
+      }
+    }
+  })
+
+  mobile('chat header follows the visible viewport through keyboard movement and rotation', async ({ page }) => {
+    await open(page)
+    const field = page.locator('.composer textarea')
+    let inset = 0
+    const fit = async (top, height, event) => {
+      await page.evaluate(({ top, height, event }) => {
+        Object.defineProperties(visualViewport, {
+          height: { configurable: true, value: height },
+          offsetTop: { configurable: true, value: top },
+        })
+        const target = event === 'pageshow' ? window : event === 'visibilitychange' ? document : visualViewport
+        target.dispatchEvent(new Event(event))
+      }, { top, height, event })
+      const boxes = await page.evaluate(() => {
+        const rect = selector => document.querySelector(selector).getBoundingClientRect()
+        return [rect('.session-bar').top, rect('.session-heading b').top, rect('.composer').bottom]
+      })
+      assert.ok(Math.abs(boxes[0] - top) <= 1 && boxes[1] >= top + inset &&
+        Math.abs(boxes[2] - top - height) <= 1, JSON.stringify({ top, height, boxes }))
+    }
+    for (const [width, height] of [
+      [280, 568], [320, 680], [360, 740], [390, 844], [412, 915], [430, 932],
+      [440, 780], [441, 781], [555, 814], [640, 320], [844, 390], [959, 460], [960, 461],
+    ]) {
+      await page.evaluate(() => { delete visualViewport.height; delete visualViewport.offsetTop })
+      await resize(page, width, height)
+      inset = width > height ? 0 : Math.round(height * 0.045)
+      await page.evaluate(px => document.documentElement.style.setProperty('--inset-top', px + 'px'), inset)
+      await field.fill('Keep this draft')
+      await fit(0, height - 122, 'resize')
+      await fit(15.5, height - 122, 'scroll')
+      await fit(37, height - 122, 'scroll')
+      await fit(19, height - 98, 'pageshow')
+      await fit(0, height, 'visibilitychange')
+      // Pinching should move the magnified view freely without resizing the app.
+      await page.evaluate(() => {
+        Object.defineProperty(visualViewport, 'scale', { configurable: true, value: 2 })
+        Object.defineProperty(visualViewport, 'offsetTop', { configurable: true, value: 74 })
+        Object.defineProperty(visualViewport, 'height', { configurable: true, value: innerHeight / 2 })
+        visualViewport.dispatchEvent(new Event('resize'))
+        visualViewport.dispatchEvent(new Event('scroll'))
+        delete visualViewport.scale
+      })
+      const root = await page.locator('#root').boundingBox()
+      assert.ok(Math.abs(root.y) <= 1 && Math.abs(root.height - height) <= 1)
+      await field.blur()
+      await fit(0, height, 'resize')
+      await page.evaluate(() => {
+        const spacer = document.createElement('div')
+        spacer.id = 'scroll-probe'
+        spacer.style.height = '100px'
+        document.body.append(spacer)
+        window.scrollTo(0, 15)
+      })
+      await fit(0, height, 'scroll')
+      await page.evaluate(() => { document.getElementById('scroll-probe').remove(); window.scrollTo(0, 0) })
+      assert.equal(await field.inputValue(), 'Keep this draft')
+    }
+  })
+
   for (const hasTouch of [true, false]) {
     mobile('collapsed workspace distinguishes selection from focus, touch ' + hasTouch, async ({ page }) => {
       const activate = element => hasTouch ? element.tap() : element.click()
