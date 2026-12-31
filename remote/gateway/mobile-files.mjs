@@ -341,7 +341,15 @@ export function registerFiles(mobile) {
     await button(preview, 'Close').tap()
     await field.fill('Compare the screenshot and notes')
     await page.setViewportSize({ width: 320, height: 360 })
-    await page.waitForSelector('html.short-viewport')
+    // A fixed chat can leave the document element with no in-flow height.
+    // Wait for the compact layout and check the actual sending control.
+    const compactSend = page.locator('html.short-viewport .composer').getByRole('button', { name: 'Send', exact: true })
+    await compactSend.waitFor()
+    assert.ok(await compactSend.evaluate(el => {
+      const box = el.getBoundingClientRect()
+      return box.bottom <= innerHeight && box.top >= 0 && box.right <= innerWidth && box.left >= 0 &&
+        el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
+    }))
     if (process.env.ATTACHED_SCREENSHOT) await page.screenshot({ path: process.env.ATTACHED_SCREENSHOT })
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= 320))
     await field.fill('/diff')
