@@ -4,7 +4,9 @@
 //! filter key). v1 skips zstd-compressed cold rollouts (`.jsonl.zst`) and
 //! `codex exec` runs (the CLI's own picker hides those too).
 
-use super::{clean_title, mtime_ms, read_head, SessionEntry};
+use super::clean_title;
+#[cfg(test)]
+use super::SessionEntry;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -136,54 +138,34 @@ pub fn session_exists(root: &Path, folder: &str, id: &str) -> bool {
         })
 }
 
-pub fn scan(sessions_root: &Path, folder: &str) -> Vec<SessionEntry> {
-    let mut out = Vec::new();
-    for path in rollout_files(sessions_root) {
-        let Some(head) = read_head(&path) else {
-            continue;
-        };
-        let mut lines = head.lines();
-        let Some(meta) = lines
-            .next()
-            .and_then(|l| serde_json::from_str::<Value>(l).ok())
-        else {
-            continue;
-        };
-        if meta.get("type").and_then(Value::as_str) != Some("session_meta") {
-            continue;
-        }
-        let Some(payload) = meta.get("payload") else {
-            continue;
-        };
-        let Some(id) = payload.get("id").and_then(Value::as_str) else {
-            continue;
-        };
-        let Some(cwd) = payload.get("cwd").and_then(Value::as_str) else {
-            continue;
-        };
-        if !same_path(cwd, folder) {
-            continue;
-        }
-        if payload.get("source").and_then(Value::as_str) == Some("exec") {
-            continue;
-        }
-        let title = lines
-            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-            .filter_map(|v| user_text(&v))
-            .find_map(|raw| clean_title(&raw))
-            .unwrap_or_else(|| format!("Codex session {}", id.chars().take(8).collect::<String>()));
-        out.push(SessionEntry {
-            account_id: None,
-            agent_id: "codex".into(),
-            session_id: id.to_owned(),
-            title,
-            cwd: cwd.to_owned(),
-            updated_at_ms: mtime_ms(&path),
-        });
+pub(crate) fn summary(head: &str, folder: &str) -> Option<(String, String, String)> {
+    let mut lines = head.lines();
+    let meta = lines
+        .next()
+        .and_then(|l| serde_json::from_str::<Value>(l).ok())?;
+    if meta.get("type").and_then(Value::as_str) != Some("session_meta") {
+        return None;
     }
-    // No cap — see claude.rs: scan cost is already paid, payload is tiny.
-    out.sort_by_key(|s| std::cmp::Reverse(s.updated_at_ms));
-    out
+    let payload = meta.get("payload")?;
+    let id = payload.get("id").and_then(Value::as_str)?;
+    let cwd = payload.get("cwd").and_then(Value::as_str)?;
+    if !same_path(cwd, folder) {
+        return None;
+    }
+    if payload.get("source").and_then(Value::as_str) == Some("exec") {
+        return None;
+    }
+    let title = lines
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter_map(|v| user_text(&v))
+        .find_map(|raw| clean_title(&raw))
+        .unwrap_or_else(|| format!("Codex session {}", id.chars().take(8).collect::<String>()));
+    Some((id.into(), cwd.into(), title))
+}
+
+#[cfg(test)]
+pub fn scan(root: &Path, folder: &str) -> Vec<SessionEntry> {
+    crate::remote_catalog::picker::scan_root("codex", root, folder)
 }
 
 #[cfg(test)]
@@ -239,7 +221,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         write_rollout(
             tmp.path(),
-            "rollout-2026-08-05T10-00-00-018f3b2a.jsonl",
+            "rollout-2026-08-05T10-00-00-018f3b2a-7c1d-4e0a-9b2f-1a2b3c4d5e6f.jsonl",
             &format!(
                 "{META}\n{}\n{}\n",
                 // env-context wrapper must NOT become the title
@@ -260,7 +242,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         write_rollout(
             tmp.path(),
-            "rollout-2026-08-05T11-00-00-11111111.jsonl",
+            "rollout-2026-08-05T11-00-00-11111111-2222-4333-8444-555555555555.jsonl",
             &format!(
                 "{}\n{}\n",
                 META.replace("018f3b2a-7c1d-4e0a-9b2f-1a2b3c4d5e6f", "11111111-2222-4333-8444-555555555555"),
@@ -276,7 +258,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         write_rollout(
             tmp.path(),
-            "rollout-x-22222222.jsonl",
+            "rollout-x-22222222-3333-4444-8555-666666666666.jsonl",
             &format!(
                 "{}\n",
                 META.replace(
@@ -294,13 +276,17 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         write_rollout(
             tmp.path(),
-            "rollout-a-33333333.jsonl",
+            "rollout-a-018f3b2a-7c1d-4e0a-9b2f-1a2b3c4d5e6f.jsonl",
             &format!("{}\n", META.replace("/repo", "/elsewhere")),
         );
         write_rollout(
             tmp.path(),
-            "rollout-b-44444444.jsonl",
-            &format!("{}\n", META.replace("cli", "exec")),
+            "rollout-b-018f3b2a-7c1d-4e0a-9b2f-1a2b3c4d5e6a.jsonl",
+            &format!(
+                "{}\n",
+                META.replace("cli", "exec")
+                    .replace("1a2b3c4d5e6f", "1a2b3c4d5e6a")
+            ),
         );
         write_rollout(
             tmp.path(),
@@ -316,7 +302,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         write_rollout(
             tmp.path(),
-            "rollout-e-77777777.jsonl",
+            "rollout-e-018f3b2a-7c1d-4e0a-9b2f-1a2b3c4d5e6f.jsonl",
             &format!("{}\n", META),
         );
         assert_eq!(scan(tmp.path(), "/repo/").len(), 1);

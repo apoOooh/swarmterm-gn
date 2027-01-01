@@ -974,13 +974,95 @@ pub async fn list_agent_sessions(
     app: AppHandle,
     folder: String,
     account_id: Option<String>,
-) -> Vec<crate::sessions::SessionEntry> {
+) -> Vec<crate::remote_catalog::picker::DesktopEntry> {
     crate::sessions::list_all(
         folder,
         accounts_blocking(app).await.unwrap_or_default(),
         account_id,
     )
     .await
+}
+
+#[tauri::command]
+pub async fn list_resume_catalog(
+    webview: tauri::Webview,
+    folder: String,
+    profiles: Vec<crate::remote_catalog::picker::Profile>,
+    cursor: Option<String>,
+    remote: bool,
+) -> Result<crate::remote_catalog::picker::PageResult, String> {
+    files_main_only(&webview)?;
+    if remote {
+        webview
+            .state::<AppState>()
+            .admin_policy
+            .check(crate::policy::Lock::RemoteControl)?;
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let accounts = crate::accounts::list(webview.app_handle()).ok()?;
+        crate::remote_catalog::picker::list(&folder, profiles, cursor.as_deref(), &accounts)
+    })
+    .await
+    .ok()
+    .flatten()
+    .ok_or_else(|| "Session catalog unavailable".into())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ResumeTransfer {
+    account_id: Option<String>,
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn verify_resume_session(
+    webview: tauri::Webview,
+    folder: String,
+    agent_id: String,
+    session_id: String,
+    account_id: Option<String>,
+    revision: Option<String>,
+    history_id: Option<String>,
+    transfer: Option<ResumeTransfer>,
+    remote: bool,
+) -> Result<bool, String> {
+    use crate::remote_catalog::picker::{check, Proof};
+    files_main_only(&webview)?;
+    if remote {
+        webview
+            .state::<AppState>()
+            .admin_policy
+            .check(crate::policy::Lock::RemoteControl)?;
+    }
+    Ok(tauri::async_runtime::spawn_blocking(move || {
+        let Ok(accounts) = crate::accounts::list(webview.app_handle()) else {
+            return false;
+        };
+        let proof = match (&revision, &history_id, &transfer) {
+            (Some(rev), None, None) => Proof::Revision(rev),
+            (None, Some(digest), None) => Proof::Copy(digest),
+            (Some(rev), None, Some(to)) if !remote => {
+                Proof::Transfer(rev, to.account_id.as_deref())
+            }
+            _ => return false,
+        };
+        check(
+            &accounts,
+            &folder,
+            &agent_id,
+            &session_id,
+            crate::remote::pages::Request {
+                account: account_id.as_deref(),
+                ..Default::default()
+            },
+            proof,
+            remote,
+        )
+        .is_some()
+    })
+    .await
+    .unwrap_or(false))
 }
 
 #[tauri::command]
@@ -996,6 +1078,7 @@ pub async fn confirm_session_transfer(
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TransferRequest {
+    revision: Option<String>,
     joining: bool,
     expected_pool: Option<crate::account_pools::AccountPool>,
     from_identity: Option<String>,
@@ -1021,6 +1104,7 @@ pub async fn transfer_agent_session(
     request: TransferRequest,
 ) -> Result<bool, String> {
     let TransferRequest {
+        revision,
         joining,
         expected_pool,
         from_identity,
@@ -1034,6 +1118,11 @@ pub async fn transfer_agent_session(
         pool_id,
     } = request;
     files_main_only(&webview)?;
+    if revision.as_deref().is_some_and(|r| r.starts_with("full:")) {
+        state
+            .admin_policy
+            .check(crate::policy::Lock::RemoteControl)?;
+    }
     if pool_id.is_some() {
         crate::pool_wrapup::pool_allowed(&state.admin_policy)?;
     }
@@ -1086,6 +1175,26 @@ pub async fn transfer_agent_session(
             resolve()?
         };
         crate::sessions::share::transfer(&agent_id, &session_id, &bases.0, &bases.1, &cwd, || {
+            // Revalidate the exact source after staging. Native transfer
+            // checks its staged bytes against that source again at publish.
+            if let Some(revision) = &revision {
+                let profiles = crate::accounts::list(&app)?;
+                let proof = crate::remote_catalog::picker::Proof::Revision(revision);
+                let request = crate::remote::pages::Request {
+                    account: from_account_id.as_deref(),
+                    ..Default::default()
+                };
+                crate::remote_catalog::picker::check(
+                    &profiles,
+                    &cwd,
+                    &agent_id,
+                    &session_id,
+                    request,
+                    proof,
+                    revision.starts_with("full:"),
+                )
+                .ok_or("The conversation changed while preparing the transfer")?;
+            }
             // Do not hold the account store lock while waiting for the UI.
             crate::transfer_approval::request(|ticket| ready.send(ticket).is_ok())?;
             let lock = crate::accounts::STORE_LOCK
@@ -1166,6 +1275,7 @@ pub async fn remote_secret(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn remote_catalog(
     webview: tauri::Webview,
     folder: String,
@@ -1174,10 +1284,11 @@ pub async fn remote_catalog(
     session_id: Option<String>,
     before: Option<String>,
     detail: Option<String>,
+    revision: Option<String>,
 ) -> Result<crate::remote_catalog::Response, String> {
     files_main_only(&webview)?;
     crate::remote_catalog::query(
-        webview, folder, agent_id, account_id, session_id, before, detail,
+        webview, folder, agent_id, account_id, session_id, before, detail, revision,
     )
     .await
 }
