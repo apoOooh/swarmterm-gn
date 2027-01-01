@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.37.12] - 2027-01-01
+
 - Remote opens new Claude Code and Codex sessions in Chat even before the
   first message. You can still select Live output at any time.
 - Switching to a Claude Code pool recognizes more usage-limit countdowns,
