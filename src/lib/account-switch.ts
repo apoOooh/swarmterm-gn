@@ -8,9 +8,8 @@
  * pane therefore QUEUES the switch (it used to refuse it) and the runner
  * performs it once the pane is truly done. "Done" is stricter than the War
  * Room's delivery gate: the respawn ends the CLI, so running subagents would
- * be killed and an unsent draft in the input box would be lost. Background
- * shells started by the agent are not visible to any hook and are a
- * documented limit (user guide).
+ * be killed and an unsent draft in the input box would be lost. For pool
+ * moves the runner also checks background commands independently of hooks.
  *
  * The same path serves the account pool (SWA-111, `source: 'pool'`), which
  * may add a prompt to send after the resumed session is up.
@@ -34,6 +33,7 @@ export interface TransferGuard {
   joining: boolean
   binding?: SwitchBinding
   canCommit: () => boolean
+  checkBackground?: () => Promise<boolean>
 }
 
 export interface PendingSwitch {
@@ -49,7 +49,11 @@ export interface PendingSwitch {
   from: string | undefined
   to: string | undefined
   /** A remote pick remains bound to its controller and profile catalog. */
-  remote?: { authorized: () => boolean; profiles: TransferProfiles; allowHold?: 'subagents' | 'draft' }
+  remote?: { authorized: () => boolean; profiles: TransferProfiles; allowHold?: 'subagents' | 'draft' | 'background' }
+  /** Opaque set of live jobs displayed at the last hold. Consent is valid
+   *  for just that set, on the same queued move and for one attempt. */
+  backgroundRevision?: string
+  backgroundApproval?: () => boolean
   source: SwitchSource
   /** A provisional pool join must be abandoned on leave, cancellation or failure. */
   joinPoolId?: string
@@ -73,7 +77,7 @@ export interface PendingSwitch {
  *  floating in a background workspace): only TerminalPane's effect respawns
  *  on the account change, and a remount starts from the new account, so
  *  applying now would relabel the pane while the old CLI keeps running. */
-export type SwitchHold = Exclude<HoldReason, 'pane-busy'> | 'subagents' | 'settling' | 'hidden'
+export type SwitchHold = Exclude<HoldReason, 'pane-busy'> | 'subagents' | 'settling' | 'hidden' | 'background' | 'background-unknown'
 
 /** A fresh idle must hold this long before the CLI is ended under it: an
  *  idle mark between two tool calls of the same turn must not count. Same
@@ -122,9 +126,9 @@ export interface HoldWaiver {
 
 /**
  * The snapshot the gate judges. "Switch now" waives subagents, draft and
- * typing, never a turn or a question. A limited account's subagents died
- * with the limit (their SubagentStop may never come), so they count as
- * zero. Past `LIMITED_HOLD_MAX_MS` a proven empty composer can correct a
+ * typing, never a turn or a question. Limited accounts can retain stale
+ * hook counts. The pool runner independently checks for live work even
+ * then. Past `LIMITED_HOLD_MAX_MS` a proven empty composer can correct a
  * stale detector. An open dialog, draft, typing and a hidden pane still hold.
  */
 export function waiveHolds(s: SwitchSnapshot, w: HoldWaiver): SwitchSnapshot {
@@ -221,6 +225,8 @@ const HOLD_COPY: Record<SwitchHold, string> = {
   'agent-working': 'Switches after this turn: the agent is still working.',
   'agent-blocked': 'Switches once the agent is no longer waiting for your answer and the turn has ended.',
   subagents: 'Switches once the running subagents have finished.',
+  background: 'Waiting for background commands or helpers to finish. Switching now may stop them.',
+  'background-unknown': 'Waiting to verify whether background commands or helpers are still running.',
   draft: 'Switches once the unsent text in the input box is sent or cleared.',
   typing: 'Switches once you stop typing in this pane.',
   settling: 'Switching…',
@@ -230,6 +236,8 @@ const HOLD_COPY: Record<SwitchHold, string> = {
 const HOLD_SHORT: Record<Exclude<SwitchHold, 'subagents'>, string> = {
   'agent-working': 'agent working',
   'agent-blocked': 'agent waits for you',
+  background: 'background commands or helpers running',
+  'background-unknown': 'checking background work',
   draft: 'draft in input',
   typing: 'typing',
   settling: 'settling',

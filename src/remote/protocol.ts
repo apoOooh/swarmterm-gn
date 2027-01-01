@@ -212,6 +212,7 @@ export type RemoteUsage = { at: number; fiveHour?: RemoteWindow; sevenDay?: Remo
 export const switchReasons = {
   'agent-working': 'Agent working', 'agent-blocked': 'Waiting for an answer',
   subagents: 'Subagents running', draft: 'Draft on PC', typing: 'Typing on PC',
+  background: 'Background commands or helpers running', 'background-unknown': 'Checking background work',
   settling: 'Settling', hidden: 'Pane hidden on PC',
 }
 /** Why the pane cannot change its account now, or why the last try failed. */

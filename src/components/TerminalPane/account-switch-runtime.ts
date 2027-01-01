@@ -3,7 +3,7 @@ import { requestSwitch, switchHold, type DropReason, type PendingSwitch, type Sw
 import { runSwitch, type SwitchDeps, type SwitchOutcome } from '@/lib/account-switch-runner'
 import { readResumeAfterSwitch, resumeEnv } from '@/lib/account-switch-prefs'
 import { collectLeaves } from '@/lib/layout-tree'
-import { runningSubagents } from '@/lib/subagent-count'
+import { poolBackgroundWork, runningSubagents } from '@/lib/subagent-count'
 import { DEFAULT_TEMPLATE_ID } from '@/lib/templates'
 import { getKeyEventCount, getRemoteInput, getRemoteScreen, getTerminalAccountId, getTerminalAgentId, getTerminalGeneration, getTerminalSpawnId, getTerminalStatus, isTerminalMounted, paneHasPromptDraft, readScreenText } from '@/lib/terminal-registry'
 import { answerOwnershipDialog } from '@/lib/account-ownership-answer'
@@ -17,7 +17,7 @@ import { ownDraft } from '@/lib/own-draft'
 import { holdsPaste } from '@/lib/remote-input'
 import { HOLD_RECHECK_MS } from '@/lib/war-room-delivery'
 import { matchesClaudeRecipient, onAgentSession, terminalLiveSession, transferAgentSession } from '@/tauri/sessions'
-import { isTerminalAgentAlive, writeTerminalChecked } from '@/tauri/terminal'
+import { isTerminalAgentAlive, terminalBackgroundWork, writeTerminalChecked } from '@/tauri/terminal'
 import { onAgentHook, onAgentSubagent } from '@/tauri/agent-state'
 import { useAgentStateStore } from '@/store/agent-state-store'
 import { selectFocusedTerminalId, useAppStore } from '@/store/app-store'
@@ -119,7 +119,18 @@ export const accountSwitchDeps: SwitchDeps = {
     }
   },
   snapshot,
-  revision: (id) => JSON.stringify([useAgentStateStore.getState().byId[id]?.sinceMs, useTerminalTypingStore.getState().inputRev[id]]),
+  revision: (id) => JSON.stringify([useAgentStateStore.getState().byId[id]?.sinceMs,
+    useTerminalTypingStore.getState().inputRev[id], useSubagentStore.getState().byId[id]]),
+  background: async p => {
+    if (!p.spawnId || p.agentId !== 'claude-code') return null
+    const commands = await terminalBackgroundWork(p.terminalId, p.spawnId)
+    if (commands === null) return null
+    return poolBackgroundWork({
+      commands, generation: p.generation, now: Date.now(), limited: isPoolSwitchLimited(p),
+      agent: useSubagentStore.getState().byId[p.terminalId],
+      screen: readScreenText(p.terminalId, true),
+    })
+  },
   current: (p) => usePendingSwitchStore.getState().byId[p.terminalId] === p,
   bindingValid: p => {
     const expected = p.binding
@@ -301,9 +312,17 @@ function settle(p: PendingSwitch, outcome: SwitchOutcome): void {
   // A pick during the copy replaced or cancelled this switch: its outcome is stale.
   if (store.byId[p.terminalId] !== p) return
   logOutcome(p, outcome, store.hold[p.terminalId] ?? null)
+  if (outcome.kind === 'held') {
+    // Replace the object on a job change so stale desktop clicks and
+    // phone revisions cannot approve a different set of commands.
+    if (p.backgroundRevision !== outcome.backgroundRevision || p.backgroundApproval) {
+      store.queue({ ...p, backgroundRevision: outcome.backgroundRevision, backgroundApproval: undefined }, outcome.hold)
+    } else store.setHold(p.terminalId, outcome.hold)
+    if (p.source === 'pool') poolObserver?.(p, outcome)
+    return
+  }
   if (p.source === 'pool' && poolObserver !== undefined) {
-    if (outcome.kind === 'held') store.setHold(p.terminalId, outcome.hold)
-    else if (outcome.kind === 'failed') store.fail(p.terminalId, outcome.error)
+    if (outcome.kind === 'failed') store.fail(p.terminalId, outcome.error)
     else if (outcome.kind !== 'stale') store.drop(p.terminalId)
     poolObserver(p, outcome)
     return
@@ -314,9 +333,6 @@ function settle(p: PendingSwitch, outcome: SwitchOutcome): void {
       // Joining on another account is a user pick. Give the pool the
       // same pre-respawn edge for a carried, interrupted conversation.
       if (p.joinPoolId && !outcome.fresh) poolObserver?.(p, outcome)
-      return
-    case 'held':
-      store.setHold(p.terminalId, outcome.hold)
       return
     case 'dropped':
       store.drop(p.terminalId)
@@ -360,7 +376,11 @@ async function attempt(p: PendingSwitch): Promise<void> {
   if (running.has(p.terminalId)) return
   running.add(p.terminalId)
   try {
-    settle(p, await runSwitch(p, accountSwitchDeps))
+    const outcome = await runSwitch(p, accountSwitchDeps)
+    if (accountSwitchDeps.current(p)) {
+      settle(p, outcome)
+      return
+    }
   } finally {
     running.delete(p.terminalId)
   }
@@ -449,7 +469,7 @@ export function requestAccountSwitch(terminalId: string, to: string | undefined,
 
 /**
  * SWA-111: a rotation queued by the account pool. Same queue and runner as
- * a pick (never a second path), but never forced and never replacing a
+ * a pick (never a second path), never replacing a
  * switch the user queued; a later user pick replaces it as usual. Returns
  * whether it was queued.
  */
@@ -504,31 +524,46 @@ export function cancelAccountSwitch(terminalId: string): void {
   }
 }
 
-/** "Switch now" on a subagent or draft hold: the user accepts that running
- *  subagents end and unsent text is lost, or knows the hold is stale (a
- *  SubagentStop that never came, a hint read as a draft). */
-export function switchNowForced(terminalId: string, hold: 'draft' | 'typing' | 'subagents', expected: PendingSwitch | undefined): void {
+/** "Switch now" accepts the specific risk shown in the menu. Recheck
+ *  both the input revision and any live work before switching. */
+export function switchNowForced(terminalId: string, hold: 'draft' | 'typing' | 'subagents' | 'background', expected: PendingSwitch | undefined): void {
   const store = usePendingSwitchStore.getState()
   const p = store.byId[terminalId]
-  if (p === undefined || p !== expected || store.hold[terminalId] !== hold || switchHold(snapshot(terminalId), Date.now()) !== hold) return
+  if (p === undefined || p !== expected || store.hold[terminalId] !== hold) return
+  if (hold === 'background') {
+    if (!canApproveBackground(p)) return
+  } else if (switchHold(snapshot(terminalId), Date.now()) !== hold) return
   const revision = () => {
     const typing = useTerminalTypingStore.getState()
     return JSON.stringify([typing.inputRev[terminalId], typing.lastKeyAt[terminalId], getKeyEventCount(terminalId),
       useAgentStateStore.getState().byId[terminalId]?.sinceMs, useSubagentStore.getState().byId[terminalId]])
   }
   const accepted = revision()
-  store.queue({ ...p, force: { hold, valid: () => revision() === accepted } }, hold)
+  const valid = () => revision() === accepted
+  store.queue(hold === 'background' ? { ...p, backgroundApproval: valid } : { ...p, force: { hold, valid } }, hold)
   tickAccountSwitches()
 }
 
-// A phone may override exactly the hold displayed when it confirmed the
-// existing manual pick. Do not use the wider desktop force flag.
+function canApproveBackground(p: PendingSwitch): boolean {
+  const pool = p.source === 'pool' ? p.poolId : p.joinPoolId
+  return !!pool && pool === findPane(p.terminalId)?.poolId &&
+    !!p.backgroundRevision && !p.backgroundApproval
+}
+
+// A phone may override exactly the hold displayed when it confirmed. The
+// pool remains in control of the move even if remote approval expires.
 export function confirmRemoteSwitch(p: PendingSwitch, remote: NonNullable<PendingSwitch['remote']>): boolean {
   const store = usePendingSwitchStore.getState()
-  if (store.byId[p.terminalId] !== p || p.source !== 'user' || p.force ||
+  if (store.byId[p.terminalId] !== p || p.force ||
       !remote.allowHold || store.hold[p.terminalId] !== remote.allowHold ||
       (p.remote && !p.remote.authorized()) || !remote.authorized()) return false
-  store.queue({ ...p, remote }, remote.allowHold)
+  if (remote.allowHold === 'background') {
+    if (!canApproveBackground(p)) return false
+    store.queue({ ...p, backgroundApproval: remote.authorized }, remote.allowHold)
+  } else {
+    if (p.source !== 'user') return false
+    store.queue({ ...p, remote }, remote.allowHold)
+  }
   tickAccountSwitches()
   return true
 }
