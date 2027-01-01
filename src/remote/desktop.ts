@@ -746,10 +746,12 @@ function connect() {
     const lane = q.op === 'tasks.control' && ['list','summary','detail','command','tail','status','history'].includes(q.taskControl?.kind ?? '') ? 'tasks.get' : q.op
     const view = subscription
     const question = q.op === 'question.open' || q.op === 'question.submit'
-    lanes.run(lane, permitted => execute(q, () => permitted() && active(session) && (!question || view === subscription),
-      undefined, undefined, q.op === 'account.switch' ? () =>
-        permitted() && access === accessRevision && device === d && !!d.secret && !state.getState().paused : undefined),
-      (outcome, timing) => void reply(session, answer(q, outcome, timing)))
+    lanes.run(lane, permitted => {
+      const live = () => permitted() && active(session) && (!question || view === subscription)
+      if (q.op !== 'account.switch') return execute(q, live)
+      return execute(q, live, undefined, undefined, () =>
+        permitted() && access === accessRevision && device === d && !!d.secret && !state.getState().paused)
+    }, (outcome, timing) => void reply(session, answer(q, outcome, timing)))
   }
   function answer(q: Request, outcome: Outcome<Response>, { waited, ran }: Timing): Response {
     if (waited + ran >= slowRequest || 'refused' in outcome) remoteLog('slow_request', {
