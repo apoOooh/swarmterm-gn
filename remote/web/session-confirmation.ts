@@ -28,8 +28,9 @@ function matches(workspace: Workspace, command?: Command) {
     const p = next.panes.find((candidate) => candidate.id === paneId)
     if (command?.op === 'queue.steer' && (!p?.cliQueue?.steer || p.cliQueue.id !== command.queue ||
       p.cliQueue.count !== pane?.cliQueue?.count)) return false
-    if (command?.op === 'pane.resume')
+    if (command?.op === 'pane.resume' || command?.op === 'pane.desktop')
       return !!p && p.generation === command.generation && p.resumeHere === command.action &&
+        (command.op !== 'pane.desktop' || !!p.beforeSignIn) &&
         p.name === pane?.name && p.number === pane.number && p.status === 'idle'
     if (command?.op === 'slash.send' && p?.slash !== command.slash) return false
     if ((command?.op.startsWith('pool.') || command?.op === 'account.switch' || command?.op === 'account.cancel' || command?.op === 'account.force') &&
@@ -129,6 +130,12 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
       return
     }
     switch (op) {
+      case 'pane.desktop':
+        if (pane.beforeSignIn && pane.resumeHere && command.action === pane.resumeHere) confirmation.ask({
+          ...request, target, title: 'Move to desktop?', action: 'Move to desktop',
+          detail: 'Restart the CLI in your signed-in Windows desktop and resume this conversation on the same account. Unsaved CLI state and undetected background work may be lost.',
+        })
+        return
       case 'slash.send': {
         const details = parseSlash(pane.agent, command.text)?.confirm
         if (submit && details) confirmation.ask({ ...request, target, command: command.text, ...details, accept: submit })
