@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Plus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { liveBlocks, memberAvailability, type MemberAvailability } from '@/lib/account-pool'
+import { liveBlocks, memberAvailability, weeklyThreshold, type MemberAvailability } from '@/lib/account-pool'
 import { acknowledgePoolRisk, POOL_RISK_TEXT, draftFromPool, newPoolDraft, poolRiskAcknowledged, type PoolDraft } from '@/lib/account-pool-edit'
 import { accountLabel, defaultAccountLabel } from '@/lib/agent-accounts'
 import { MANAGED_LABEL } from '@/lib/policy'
@@ -63,12 +63,12 @@ export function AccountPoolsSection({ onShowNotifications }: { onShowNotificatio
       <div className="min-w-0 flex-1">
         <div className="truncate text-sm font-medium">{pool.name}</div>
         <div className="text-xs text-muted-foreground">
-          Move on at {pool.threshold}% · {pool.whenExhausted === 'resume' ? 'waits for the reset' : 'notifies only'} when used up
+          Move on at {pool.threshold}% of 5h or {weeklyThreshold(pool)}% of weekly usage · {pool.whenExhausted === 'resume' ? 'waits for the reset' : 'notifies only'} when used up
         </div>
         <div className="mt-1 flex flex-wrap items-center gap-2">
           {pool.members.map((m, i) => {
             const input = lookup(m)
-            const verdict = input && memberAvailability(input, pool.threshold, now)
+            const verdict = input && memberAvailability(input, pool, now)
             const name = accountLabel(m ?? undefined, accounts, defaultName)
             const title = memberTitle(name, verdict, now)
             return <span key={m ?? ''} className="flex items-center gap-1 text-xs" title={title}>
@@ -121,7 +121,7 @@ export function AccountPoolsSection({ onShowNotifications }: { onShowNotificatio
     {editing && <PoolEditor key={editing.id ?? 'new'} initial={editing} accounts={accounts} busy={busy}
       onCancel={() => setEditing(undefined)}
       onSave={draft => run(async () => {
-        await save({ expected: draft.expected, id: draft.id, name: draft.name, provider: 'claude-code', members: draft.members, threshold: draft.threshold, whenExhausted: draft.whenExhausted })
+        await save({ ...draft, provider: 'claude-code' })
         setEditing(undefined)
       })} />}
     {pools.map(card)}

@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, X } from 'lucide-react'
 import {
-  POOL_RISK_TEXT, POOL_THRESHOLD_DEFAULT, POOL_THRESHOLD_MIN, POOL_THRESHOLD_MAX,
+  POOL_RISK_TEXT, POOL_THRESHOLD_DEFAULT, POOL_WEEKLY_THRESHOLD_DEFAULT, POOL_THRESHOLD_MIN, POOL_THRESHOLD_MAX,
   addMember, moveMember, removeMember, validateDraft, type PoolMember,
 } from '../../src/lib/account-pool-edit'
 import {
@@ -55,13 +55,15 @@ export function PoolDialog({ trigger, pool, options, manage, close }: Props) {
   const [name, rename] = useState(pool?.name ?? '')
   const [members, order] = useState<PoolMember[]>(() => pool?.members.map(m => keyOf(m.account)) ?? [])
   const [threshold, limit] = useState(String(pool?.threshold ?? POOL_THRESHOLD_DEFAULT))
+  const [weeklyThreshold, limitWeek] = useState(String(pool?.weeklyThreshold ?? POOL_WEEKLY_THRESHOLD_DEFAULT))
+  const separate = seen.current?.pools?.separateThresholds
   const [whenExhausted, exhausted] = useState(pool?.whenExhausted ?? 'resume')
   const [accepted, accept] = useState(false)
   const [deleting, askDelete] = useState(false)
   const [busy, lock] = useState(false)
   const [error, fail] = useState('')
   const profiles = accounts.map(a => ({ id: keyOf(a.id), agentId: 'claude-code' }))
-  const draft = { name, members, threshold: Number(threshold), whenExhausted }
+  const draft = { name, members, threshold: Number(threshold), weeklyThreshold: Number(weeklyThreshold), whenExhausted }
 
   async function run(command: PoolCommand, finish = close) {
     if (busy) return
@@ -79,7 +81,8 @@ export function PoolDialog({ trigger, pool, options, manage, close }: Props) {
     const problem = gone !== undefined ? nameOf(gone) + ' is no longer available. Remove it from the pool.' : validateDraft(draft, profiles) ?? (risk && !accepted ? 'Confirm the terms risk first.' : null)
     if (problem) return fail(problem)
     void run({
-      op: 'pool.save', ...target, ...draft, name: name.trim(),
+      op: 'pool.save', ...target, name: name.trim(), threshold: draft.threshold, whenExhausted,
+      ...(separate && { weeklyThreshold: draft.weeklyThreshold }),
       members: members.flatMap(m => accountOf(m)?.id ?? []), ...(risk && { confirmed: true as const }),
     })
   }
@@ -144,10 +147,14 @@ export function PoolDialog({ trigger, pool, options, manage, close }: Props) {
               </select>
             )}
           </div>
-          <label>Move on at percent used ({POOL_THRESHOLD_MIN}–{POOL_THRESHOLD_MAX}%)
+          <label>{separate ? '5-hour threshold' : 'Move on at percent used'} ({POOL_THRESHOLD_MIN}–{POOL_THRESHOLD_MAX}%)
             <input inputMode="numeric" value={threshold} disabled={busy} maxLength={2}
               onChange={e => limit(e.target.value)} />
           </label>
+          {separate && <label>Weekly threshold ({POOL_THRESHOLD_MIN}–{POOL_THRESHOLD_MAX}%)
+            <input inputMode="numeric" value={weeklyThreshold} disabled={busy} maxLength={2}
+              onChange={e => limitWeek(e.target.value)} />
+          </label>}
           <label>When every account is used up
             <select value={whenExhausted} disabled={busy}
               onChange={e => exhausted(e.target.value === 'notify' ? 'notify' : 'resume')}>

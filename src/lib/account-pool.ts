@@ -12,6 +12,7 @@
  * ranks after the known-available members.
  */
 import type { AccountPool } from '@/tauri/accounts'
+import { POOL_WEEKLY_THRESHOLD_DEFAULT } from './account-pool-edit'
 import { usageWindow, type AccountUsage, type UsageWindow } from './account-usage'
 import type { LoginState } from './account-status'
 
@@ -49,7 +50,13 @@ function windowVerdict(w: UsageWindow | null | undefined, threshold: number, now
   return w.pct >= threshold ? { kind: 'full', until: resetMs } : { kind: 'free' }
 }
 
-export function memberAvailability(input: MemberInput, threshold: number, nowMs: number): MemberAvailability {
+export type PoolThresholds = Pick<AccountPool, 'threshold' | 'weeklyThreshold'>
+
+export function weeklyThreshold(pool: PoolThresholds): number {
+  return pool.weeklyThreshold ?? POOL_WEEKLY_THRESHOLD_DEFAULT
+}
+
+export function memberAvailability(input: MemberInput, pool: PoolThresholds | number, nowMs: number): MemberAvailability {
   const reasons: UnavailableReason[] = []
   const untils: (number | undefined)[] = []
   if (input.status === 'expired' || input.status === 'loggedOut') {
@@ -60,8 +67,8 @@ export function memberAvailability(input: MemberInput, threshold: number, nowMs:
     reasons.push('blocked')
     untils.push(input.blockedUntil)
   }
-  const five = windowVerdict(usageWindow(input.usage, 'fiveHour', nowMs), threshold, nowMs)
-  const seven = windowVerdict(usageWindow(input.usage, 'sevenDay', nowMs), threshold, nowMs)
+  const five = windowVerdict(usageWindow(input.usage, 'fiveHour', nowMs), typeof pool === 'number' ? pool : pool.threshold, nowMs)
+  const seven = windowVerdict(usageWindow(input.usage, 'sevenDay', nowMs), typeof pool === 'number' ? pool : weeklyThreshold(pool), nowMs)
   if (five.kind === 'full') { reasons.push('five-hour'); untils.push(five.until) }
   if (seven.kind === 'full') { reasons.push('seven-day'); untils.push(seven.until) }
   if (reasons.length > 0) {
@@ -104,7 +111,7 @@ export interface NextAccount {
 function candidates(pool: AccountPool, lookup: MemberLookup, nowMs: number, order: (string | null)[]) {
   return order.flatMap(member => {
     const input = lookup(member)
-    return input ? [{ member, verdict: memberAvailability(input, pool.threshold, nowMs) }] : []
+    return input ? [{ member, verdict: memberAvailability(input, pool, nowMs) }] : []
   })
 }
 
@@ -130,7 +137,7 @@ export function nextPoolAccount(pool: AccountPool, current: string | null, looku
   const result = pick(candidates(pool, lookup, nowMs, order))
   if (result.account !== undefined || at < 0) return result
   const own = lookup(current)
-  const ownUntil = own ? memberAvailability(own, pool.threshold, nowMs).until : undefined
+  const ownUntil = own ? memberAvailability(own, pool, nowMs).until : undefined
   if (ownUntil === undefined) return result
   return { account: undefined, earliestFree: result.earliestFree === undefined ? ownUntil : Math.min(result.earliestFree, ownUntil) }
 }

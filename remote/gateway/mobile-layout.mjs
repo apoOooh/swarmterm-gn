@@ -683,8 +683,8 @@ export function registerLayout(mobile) {
     snapshot.launch = [{ agent: 'claude-code', usageAvailable: true, accounts: [
       { id: 'a', name: 'Work', usage: { at: Date.now(), fiveHour: { pct: 32 }, sevenDay: { pct: 67 } } },
       { id: 'b', name: 'Personal' },
-    ], pools: { keys: { a: 'ka', b: 'kb' }, pools: [
-      { id: 'pool', revision: 'v1', name: 'Rotation', threshold: 90, whenExhausted: 'resume',
+    ], pools: { keys: { a: 'ka', b: 'kb' }, separateThresholds: true, pools: [
+      { id: 'pool', revision: 'v1', name: 'Rotation', threshold: 90, weeklyThreshold: 95, whenExhausted: 'resume',
         members: [{ account: 'a', state: 'available' }, { account: 'b', state: 'unavailable', blocked: true }] },
     ] } }]
     await f.push(snapshot)
@@ -740,7 +740,7 @@ export function registerLayout(mobile) {
       assert.equal(await page.locator('.pool-actions [role=alert]').count(), 0)
       assert.ok(!f.requests.some(q => q.op === 'pool.save' || q.op === 'pool.delete'))
     }
-    const threshold = page.getByLabel(/Move on at percent/)
+    const threshold = page.getByLabel('Weekly threshold')
     await threshold.fill('0')
     await button(page, 'Save pool').tap()
     await page.locator('.pool-actions [role=alert]').waitFor()

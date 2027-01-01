@@ -7,6 +7,7 @@ import { LIMITED_HOLD_MAX_MS } from '@/lib/account-switch'
 import { MANAGED_LABEL } from '@/lib/policy'
 import { menuNextTarget, noTargetReason, noTargetText, phaseChip, poolMenuModel, usageCompact, type PhaseChip } from '@/lib/pool-ui'
 import type { PoolRotation } from '@/lib/pool-rotation'
+import { poolReasonText } from '@/lib/pool-reason'
 import type { AccountPool } from '@/tauri/accounts'
 import { collectLeaves } from '@/lib/layout-tree'
 import { useAppStore } from '@/store/app-store'
@@ -111,6 +112,8 @@ export function PoolMenuItems({ terminalId, accountId, view, onPoolChange }: Poo
   return <>
     <DropdownMenuSeparator />
     <div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Pools{locked && ` — ${MANAGED_LABEL}`}</div>
+    {rotation?.reason && rotation.poolId === pool?.id &&
+      <div className="max-w-64 px-2 py-1 text-xs text-muted-foreground">{poolReasonText(rotation.reason)}</div>}
     {pools.map(p => <DropdownMenuItem key={p.id} disabled={!model.pick.enabled} onSelect={() => { if (p.id !== pool?.id) onPoolChange?.(p.id) }}>
       <Check className={pool?.id === p.id ? 'h-3.5 w-3.5' : 'h-3.5 w-3.5 opacity-0'} />{p.name}
     </DropdownMenuItem>)}

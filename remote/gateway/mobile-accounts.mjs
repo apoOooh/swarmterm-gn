@@ -31,15 +31,15 @@ export function registerAccounts(mobile) {
   for (const agent of ['codex', 'claude-code']) mobile(agent + ' live usage follows working chat with controls closed', async f => {
     const pane = await open(f, agent, false)
     const quota = f.page.locator('.session-quota')
-    await quota.filter({ hasText: '5H 32%' }).waitFor()
+    await quota.filter({ hasText: '5H 32% · 7D 67%' }).waitFor()
     pane.status = 'working'
     const account = f.snapshot.launch[0].accounts[0]
     account.usage = { at: Date.now(), fiveHour: { pct: 48 }, sevenDay: { pct: 78 } }
     await f.push(f.snapshot)
-    await quota.filter({ hasText: '5H 48%' }).waitFor()
+    await quota.filter({ hasText: '5H 48% · 7D 78%' }).waitFor()
     delete account.usage.fiveHour
     await f.push(f.snapshot)
-    await quota.filter({ hasText: '7D 78%' }).waitFor()
+    await quota.filter({ hasText: /^7D 78%$/ }).waitFor()
     assert.equal(f.requests.some(q => q.op === 'account.refresh'), false)
   })
 
@@ -74,13 +74,13 @@ export function registerAccounts(mobile) {
     assert.equal(await page.locator('.session-bar').getByText('Answer', { exact: true }).count(), 0)
     const quota = page.locator('.session-quota')
     await page.locator('.session-meta bdi').filter({ hasText: 'Max (Apo)' }).waitFor()
-    assert.equal(await quota.textContent(), '5H 32%')
+    assert.equal(await quota.textContent(), '5H 32% · 7D 67%')
     for (const width of [320, 390, 555, 1024]) {
       await page.setViewportSize({ width, height: 740 })
       assert.ok(await quota.evaluate(el => {
         const rect = el.getBoundingClientRect()
         const bar = el.closest('button').getBoundingClientRect()
-        return rect.left >= bar.left && rect.right <= bar.right + 1 && bar.right <= innerWidth
+        return rect.left >= bar.left && rect.right <= bar.right + 1 && bar.right <= innerWidth && el.scrollWidth <= el.clientWidth + 1
       }))
       assert.ok(await page.locator('.session-toggle').evaluate(el => {
         const [title, meta] = Array.from(el.children, child => child.getBoundingClientRect())
@@ -304,14 +304,14 @@ export function registerAccounts(mobile) {
   })
 
   const pools = [
-    { id: 'p1', revision: 'v1', name: 'Rotation', threshold: 90, whenExhausted: 'resume',
+    { id: 'p1', revision: 'v1', name: 'Rotation', threshold: 90, weeklyThreshold: 92, whenExhausted: 'resume',
       members: [{ account: 'a', state: 'available' }, { account: 'b', state: 'unavailable', blocked: true }] },
     { id: 'p2', revision: 'v2', name: 'Night', threshold: 80, whenExhausted: 'notify', members: [{ account: 'b', state: 'unknown' }] },
   ]
   async function openPools(f, catalog = { pools }) {
     const pane = await open(f, 'claude-code')
     pane.account = { revision: 'r', current: 'a', canSwitch: true, pooled: false }
-    f.snapshot.launch[0].pools = structuredClone(catalog)
+    f.snapshot.launch[0].pools = { separateThresholds: true, ...structuredClone(catalog) }
     f.snapshot.launch[0].pools.keys = { a: 'ka', b: 'kb', c: 'kc' }
     await f.push(f.snapshot)
     return pane
@@ -357,12 +357,12 @@ export function registerAccounts(mobile) {
     assert.ok(await bar.isVisible())
     await bar.tap()
     const picker = accountDialog(page)
-    await picker.getByText('Work → Personal · moves on at 90%').waitFor()
+    await picker.getByText('Work → Personal · moves on at 90% of 5h or 92% of weekly usage').waitFor()
     assert.ok(await picker.evaluate(el => el.scrollWidth <= el.clientWidth))
     const shot = process.env.REMOTE_ACCOUNT_SCREEN
     if (shot) await page.screenshot({ path: shot + '-pools.png' })
     await picker.getByText('Rotation', { exact: true }).tap()
-    await picker.getByText(/Work → Rotation at 90%/).waitFor()
+    await picker.getByText(/Work → Rotation at 90% of 5h or 92% of weekly usage/).waitFor()
     await button(page, 'Use pool').tap()
     await picker.waitFor({ state: 'detached' })
     await joined.promise
@@ -370,14 +370,18 @@ export function registerAccounts(mobile) {
     assert.deepEqual(changes(f), [{ ...target, op: 'pool.join', pool: 'p1', poolRevision: 'v1' }])
 
     Object.assign(pane.account, { pooled: true, pool: 'p1', rotation: {
+      reason: { window: 'seven-day', pct: 94, threshold: 92, resetsAt: 1800000000 },
       status: 'Waiting for idle', next: 'b', canSwitch: true, canSkip: true } })
     await f.push(f.snapshot)
     await bar.getByText('Rotation › Work').waitFor()
     await bar.getByText('Waiting for idle').waitFor()
+    const reason = /Weekly usage 94% · Threshold 92% · Reset /
+    await bar.getByText(reason).waitFor()
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= 320))
     if (shot) await page.screenshot({ path: shot + '-pooled.png' })
     await bar.tap()
     await picker.getByText('Using Work in Rotation').waitFor()
+    await picker.getByText(reason).waitFor()
     await button(page, 'Switch to Personal when idle').tap()
     await picker.locator('#confirm-target').filter({ hasText: 'Work → Personal' }).waitFor()
     await button(page, 'Switch when idle').tap()
@@ -415,11 +419,18 @@ export function registerAccounts(mobile) {
     await page.getByLabel('Add account').selectOption({ label: 'Design and development '.repeat(2) })
     await button(page, 'Move Personal up').tap()
     await button(page, 'Remove Work').tap()
-    await page.getByLabel('Move on at percent used').fill('20')
+    await page.getByLabel('5-hour threshold').fill('20')
     await button(page, 'Save pool').tap()
     await page.getByRole('alert').filter({ hasText: /50.*99/ }).waitFor()
     assert.deepEqual(changes(f), [])
-    await page.getByLabel('Move on at percent used').fill('85')
+    await page.getByLabel('5-hour threshold').fill('85')
+    const weekly = page.getByLabel('Weekly threshold')
+    assert.equal(await weekly.inputValue(), '92')
+    await weekly.fill('10')
+    await button(page, 'Save pool').tap()
+    await page.getByRole('alert').filter({ hasText: /weekly threshold.*50.*99/ }).waitFor()
+    assert.deepEqual(changes(f), [])
+    await weekly.fill('96')
     await page.getByLabel('When every account is used up').selectOption('notify')
     const shot = process.env.REMOTE_ACCOUNT_SCREEN
     if (shot) await page.screenshot({ path: shot + '-editor.png' })
@@ -432,7 +443,7 @@ export function registerAccounts(mobile) {
     await button(page, 'Clear limit of Personal').tap()
     await button(page, 'Save pool').tap()
     await accountDialog(page).waitFor({ state: 'detached' })
-    const saved = { op: 'pool.save', pool: 'p1', poolRevision: 'v1', name: 'Day', members: ['b', 'c'], threshold: 85,
+    const saved = { op: 'pool.save', pool: 'p1', poolRevision: 'v1', name: 'Day', members: ['b', 'c'], threshold: 85, weeklyThreshold: 96,
       whenExhausted: 'notify' }
     assert.deepEqual(changes(f), [saved, { op: 'pool.unblock', pool: 'p1', poolRevision: 'v1', account: 'b' }, saved])
     await page.locator('.pane-account').tap()
@@ -456,13 +467,26 @@ export function registerAccounts(mobile) {
     await page.getByRole('checkbox').check()
     await button(page, 'Save pool').tap()
     await accountDialog(page).waitFor({ state: 'detached' })
-    assert.deepEqual(changes(f), [{ op: 'pool.save', name: 'Night', members: ['a'], threshold: 90,
+    assert.deepEqual(changes(f), [{ op: 'pool.save', name: 'Night', members: ['a'], threshold: 85, weeklyThreshold: 95,
       whenExhausted: 'resume', confirmed: true }])
     f.snapshot.launch[0].pools = { pools: [], locked: true }
     await f.push(f.snapshot)
     await bar.tap()
     await page.getByText('Your organisation turned account pools off.').waitFor()
     assert.equal(await button(page, 'New pool').count(), 0)
+  })
+
+  mobile('an older PC receives only its supported pool threshold', async f => {
+    const { page } = f
+    await openPools(f, { separateThresholds: undefined, pools: [pools[1]] })
+    await page.locator('.pane-account').tap()
+    await button(page, 'Edit Night').tap()
+    assert.equal(await page.getByLabel('Weekly threshold').count(), 0)
+    await page.getByLabel('Move on at percent used').fill('87')
+    await button(page, 'Save pool').tap()
+    await accountDialog(page).waitFor({ state: 'detached' })
+    assert.deepEqual(changes(f), [{ op: 'pool.save', pool: 'p2', poolRevision: 'v2', name: 'Night',
+      members: ['b'], threshold: 87, whenExhausted: 'notify' }])
   })
 
   mobile('a new session can start in an account pool', async f => {
@@ -516,7 +540,7 @@ export function registerAccounts(mobile) {
     await button(page, 'Save pool').tap()
     await accountDialog(page).waitFor({ state: 'detached' })
     assert.deepEqual(changes(f), [{ op: 'pool.save', pool: 'p1', poolRevision: 'v1', name: 'Evening',
-      members: ['new-a', 'new-b'], threshold: 90, whenExhausted: 'resume' }])
+      members: ['new-a', 'new-b'], threshold: 90, weeklyThreshold: 92, whenExhausted: 'resume' }])
     assert.ok(await page.locator('.session-toggle').evaluate(el => el === document.activeElement))
   })
 
@@ -589,12 +613,12 @@ export function registerAccounts(mobile) {
     f.respond = q => q.op === 'pool.save' ? { launch } : {}
     await page.locator('.pane-account').tap()
     await button(page, 'Edit Rotation').tap()
-    await page.getByLabel('Move on at percent used').fill('75')
+    await page.getByLabel('5-hour threshold').fill('75')
     await button(page, 'Save pool').tap()
     await accountDialog(page).waitFor({ state: 'detached' })
     await page.locator('.pane-account').tap()
     await button(page, 'Edit Rotation').tap()
-    assert.equal(await page.getByLabel('Move on at percent used').inputValue(), '75')
+    assert.equal(await page.getByLabel('5-hour threshold').inputValue(), '75')
     await button(page, 'Delete').tap()
     await button(page, 'Delete pool').tap()
     await accountDialog(page).waitFor({ state: 'detached' })

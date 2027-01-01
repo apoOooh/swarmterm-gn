@@ -149,7 +149,7 @@ export function noTargetReason(
   const left = others.find(m => rotation?.leftAccounts.includes(m))
   if (left !== undefined) {
     const input = lookup(left)
-    const until = input && memberAvailability(input, pool.threshold, now).until
+    const until = input && memberAvailability(input, pool, now).until
     return until === undefined ? { kind: 'left', member: left } : { kind: 'left', member: left, until }
   }
   const skipped = others.find(m => rotation?.skipped.includes(m))

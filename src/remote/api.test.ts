@@ -4892,13 +4892,13 @@ afterEach(() => {
 test('account pools reach the phone as handles, without ids, and only for Claude Code', async () => {
   const { view } = await pooled([poolOf(['private-id', null])], 'private-pool')
   const { pane, catalog, accounts, data } = await view()
-  expect(catalog.pools).toMatchObject([{ name: 'Rotation', threshold: 90, whenExhausted: 'resume',
+  expect(catalog.pools).toMatchObject([{ name: 'Rotation', threshold: 90, weeklyThreshold: 95, whenExhausted: 'resume',
     members: [{ account: accounts[1].id }, { account: accounts[0].id }] }])
   expect(pane.account).toMatchObject({ pooled: true, pool: catalog.pools[0].id })
   expect(data.launch!.find(row => row.agent === 'codex')).not.toHaveProperty('pools')
   expect(JSON.stringify(data)).not.toMatch(/private-pool|private-id|second-id/)
   const before = catalog.pools[0]
-  useAccountPoolStore.setState({ pools: [{ ...poolOf(['private-id', null]), threshold: 80 }] })
+  useAccountPoolStore.setState({ pools: [{ ...poolOf(['private-id', null]), weeklyThreshold: 80 }] })
   const [after] = (await view()).catalog.pools
   expect(after.id).toBe(before.id)
   expect(after.revision).not.toBe(before.revision)
@@ -5010,7 +5010,11 @@ test('the phone steers a rotation only as the PC would offer it', async () => {
   const cancelWait = vi.fn()
   usePoolRotationStore.getState().setHandlers({ switchNow, cancelWait })
   usePoolRotationStore.getState().ensure('secret', 'private-pool', 'private-id')
+  const reason = { window: 'seven-day' as const, pct: 96, threshold: 95, resetsAt: 1800000000 }
+  usePoolRotationStore.getState().patch('secret', { reason, cycleKey: 'private-id|seven-day|1800000000' })
   const { pane, base, accounts } = await view()
+  expect(pane.account?.rotation?.reason).toEqual(reason)
+  expect(JSON.stringify(pane.account)).not.toContain('private-id')
   const second = accounts.find(a => a.name === 'Second')!.id
   expect(pane.account?.rotation).toMatchObject({ next: second, canSwitch: true, canSkip: true })
   const rotate = { ...base, op: 'pool.rotate' as const }
@@ -5034,7 +5038,7 @@ test('pools are saved, unblocked and deleted only from the version the phone sho
   const { view, save, remove, setBlock } = await pooled([poolOf(['private-id'])])
   const { catalog: { pools: [pool] }, accounts } = await view()
   const target = { id: 'edit', pool: pool.id, poolRevision: pool.revision }
-  const edit = { ...target, op: 'pool.save' as const, name: 'Rotation', threshold: 75, whenExhausted: 'notify' as const,
+  const edit = { ...target, op: 'pool.save' as const, name: 'Rotation', threshold: 75, weeklyThreshold: 88, whenExhausted: 'notify' as const,
     members: [accounts[2].id, accounts[0].id] }
   const codex = (await view()).data.launch!.find(row => row.agent === 'codex')!.accounts[1].id
   for (const extra of [{ members: ['second-id'] }, { members: [codex] }, { poolRevision: '0'.repeat(64) }])
@@ -5043,25 +5047,26 @@ test('pools are saved, unblocked and deleted only from the version the phone sho
     { members: undefined }, { name: undefined }, { workspaceId: 'one' }, { account: accounts[0].id }])
     await expect(execute({ ...edit, ...extra }, connected)).rejects.toThrow()
   const wrong: [Partial<typeof edit>, RegExp][] = [
+    [{ weeklyThreshold: 100 }, /weekly threshold/], [{ weeklyThreshold: 75.5 }, /weekly threshold/],
     [{ threshold: 20 }, /threshold/], [{ members: [] }, /at least one/],
     [{ members: [accounts[0].id, accounts[0].id] }, /twice/], [{ name: 'C:\\secret' }, /at most 48 letters/],
   ]
   for (const [extra, message] of wrong) expect((await execute({ ...edit, ...extra }, connected)).error).toMatch(message)
   expect(save).not.toHaveBeenCalled()
   save.mockImplementationOnce(async () => {
-    const next = { ...poolOf(['second-id', null]), threshold: 75 }
+    const next = { ...poolOf(['second-id', null]), threshold: 75, weeklyThreshold: 88 }
     useAccountPoolStore.setState({ pools: [next] })
     return next
   })
   // The answer already has the new version, so the next edit is not refused.
   const { launch } = await execute(edit, connected)
   const [saved] = launch!.find(row => row.agent === 'claude-code')!.pools!.pools
-  expect(saved).toMatchObject({ id: pool.id, threshold: 75 })
+  expect(saved).toMatchObject({ id: pool.id, threshold: 75, weeklyThreshold: 88 })
   expect(saved.revision).not.toBe(pool.revision)
   useAccountPoolStore.setState({ pools: [poolOf(['private-id'])] })
   Object.assign(target, { poolRevision: (await view()).catalog.pools[0].revision })
   expect(save).toHaveBeenCalledWith({ expected: poolOf(['private-id']), id: 'private-pool', name: 'Rotation', provider: 'claude-code',
-    members: ['second-id', null], threshold: 75, whenExhausted: 'notify' })
+    members: ['second-id', null], threshold: 75, weeklyThreshold: 88, whenExhausted: 'notify' })
   await expect(execute({ ...target, op: 'pool.unblock', account: accounts[2].id }, connected)).rejects.toThrow()
   await execute({ ...target, op: 'pool.unblock', account: accounts[1].id }, connected)
   expect(setBlock).toHaveBeenCalledWith('private-id', undefined)
@@ -5070,10 +5075,18 @@ test('pools are saved, unblocked and deleted only from the version the phone sho
   expect(remove).toHaveBeenCalledExactlyOnceWith('private-pool')
 })
 
+test('a legacy phone editing a pool preserves its weekly threshold', async () => {
+  const { view, save } = await pooled([{ ...poolOf(['private-id']), weeklyThreshold: 72 }])
+  const { catalog: { pools: [pool] }, accounts } = await view()
+  await execute({ id: 'edit', op: 'pool.save', pool: pool.id, poolRevision: pool.revision, name: 'Renamed',
+    threshold: 80, whenExhausted: 'resume', members: [accounts[1].id] }, connected)
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ threshold: 80, weeklyThreshold: 72 }))
+})
+
 test('the first pool needs the terms confirmation, and a policy lock hides and refuses pools', async () => {
   const { view, save } = await pooled([])
   const { catalog, accounts } = await view()
-  expect(catalog).toEqual({ pools: [], keys: expect.any(Object), risk: true })
+  expect(catalog).toEqual({ pools: [], keys: expect.any(Object), risk: true, separateThresholds: true })
   const create = { id: 'new', op: 'pool.save' as const, name: 'Night', threshold: 90, whenExhausted: 'resume' as const,
     members: [accounts[1].id] }
   await expect(execute(create, connected)).rejects.toThrow()
