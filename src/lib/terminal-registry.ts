@@ -58,7 +58,7 @@ import { utf8Length } from '@/lib/output-ack'
 import { forgetMediaOutput, noteMediaOutput, noteMediaStatus, showClickedMedia } from '@/lib/media-passive'
 import { writeReplayHistory } from '@/lib/replay-history'
 import { useTerminalActivityStore } from '@/store/terminal-activity-store'
-import { useTerminalTypingStore } from '@/store/terminal-typing-store'
+import { noteAutomationInput, useTerminalTypingStore } from '@/store/terminal-typing-store'
 import { displayPath } from '@/lib/files/paths'
 import { devLog } from '@/lib/dev-log'
 import { useShellMarkStore } from '@/store/shell-mark-store'
@@ -90,7 +90,7 @@ import type { BufferView } from '@/lib/agent-state/snapshot'
 import type { AgentHookSignal } from '@/tauri/agent-state'
 import { createFrameBatch } from '@/lib/frame-batch'
 import { agentNewlineFor } from '@/lib/agent-newline'
-import { createSubmitIntent, isTerminalQueryReply } from '@/lib/terminal-typing'
+import { createSubmitIntent, observeTerminalInput, type TerminalDataKind } from '@/lib/terminal-typing'
 
 export type { TerminalStatus }
 
@@ -759,7 +759,7 @@ function getOrCreate(id: string): Entry {
   // dropped too; accepted, since parsing the replay takes a frame or two.
   let replaying = 0
   const submitIntent = createSubmitIntent()
-  const sendInput = (data: string): void => {
+  const sendInput = (data: string, kind: TerminalDataKind = 'input'): void => {
     if (replaying > 0) {
       submitIntent.take(data)
       return
@@ -768,18 +768,16 @@ function getOrCreate(id: string): Entry {
     // it would type `ESC[I` into every broadcast member, and recorded as
     // typing it would hold that pane's War Room deliveries for a line the
     // user never typed.
-    if (isFocusReport(data)) {
-      const entry = entries.get(id)
-      const isAgent = entry !== undefined && !isPlainShellPane(entry.config.agentId)
-      if (!shouldDropFocusReport(isAgent, entry?.ptyStartedAt, Date.now())) {
-        void writeTerminal(id, data)
-      }
-      return
-    }
-    // Device, cursor and color reports are for the querying PTY only.
-    // They neither change the user's draft nor cancel an ownership check.
-    if (isTerminalQueryReply(data)) {
+    if (kind !== 'input') {
+      // Route reports only to the requesting PTY. When provenance is
+      // unavailable, veto automation too.
+      if (kind === 'unknown-report') noteAutomationInput(id, kind)
       submitIntent.take(data)
+      if (isFocusReport(data)) {
+        const entry = entries.get(id)
+        const isAgent = entry !== undefined && !isPlainShellPane(entry.config.agentId)
+        if (shouldDropFocusReport(isAgent, entry?.ptyStartedAt, Date.now())) return
+      }
       void writeTerminal(id, data)
       return
     }
@@ -793,12 +791,12 @@ function getOrCreate(id: string): Entry {
     // target on purpose: the same CR was written there and sent that line.
     const keyboardEnter = submitIntent.take(data)
     for (const target of targets) {
-      useTerminalTypingStore.getState().noteInput(target, data, keyboardEnter)
+      useTerminalTypingStore.getState().noteInput(target, data, keyboardEnter, id === target ? undefined : 'broadcast')
       void writeTerminal(target, data)
     }
     userInput?.()
   }
-  term.onData(sendInput)
+  observeTerminalInput(term, sendInput)
 
   // Hoisted above the input adapter below (which needs them for
   // `isThirdLevelShiftKey`) as well as the clipboard/link handling further
@@ -864,6 +862,8 @@ function getOrCreate(id: string): Entry {
   host.addEventListener(
     'keydown',
     (event) => {
+      // Include keys the input adapter intercepts before xterm gets them.
+      noteAutomationInput(id, 'keydown')
       // Default assumption for every keydown: it doesn't own the write, so
       // any stale arm left over from an earlier, unrelated keystroke (one
       // xterm cancelled with no `input` AND whose `keyup` hasn't fired yet —
@@ -1021,6 +1021,7 @@ function getOrCreate(id: string): Entry {
   host.addEventListener(
     'compositionstart',
     () => {
+      noteAutomationInput(id, 'composition')
       compositionOpen = true
       resetSegmentBaseline()
     },

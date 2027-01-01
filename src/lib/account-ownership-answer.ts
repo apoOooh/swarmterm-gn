@@ -1,11 +1,13 @@
 import {
   KEY_ENTER,
+  hasSharePrompt,
   ownershipKey,
   readOwnershipDialog,
   readShareConsent,
   shareConsentKey,
   type TransferDialog
 } from '@/lib/account-ownership-dialog'
+import type { AutomationInputSource } from '@/store/terminal-typing-store'
 
 /**
  * Answers Claude Code's "This session belongs to another account" dialog
@@ -43,6 +45,8 @@ export interface OwnershipAnswerDeps {
   busy: () => boolean
   /** Moves on every real keystroke in the pane (not on xterm's replies). */
   inputRev: () => number | undefined
+  /** Category only. No payload, screen text or recipient in diagnostics. */
+  inputSource?: () => AutomationInputSource
   screen: () => string
   write: (spawnId: string, data: string) => Promise<void>
   /** An Enter that lets the CLI copy the session is about to be written. The
@@ -72,6 +76,9 @@ export type OwnershipAnswer =
       reason: 'pane-gone' | 'respawned' | 'user-key' | 'cursor-below' | 'too-many-keys' | 'write-failed' | 'turn-ended' | 'session-changed' | 'dialog-changed'
       keys: number
       seen: boolean
+      source?: AutomationInputSource
+      step?: 'ownership' | 'consent'
+      elapsedMs?: number
     }
 
 export const OWNERSHIP_WATCH_MS = 60 * 60_000
@@ -98,8 +105,17 @@ export async function answerOwnershipDialog(
   let lastSelection: number | undefined
   let firstDoneAt: number | undefined
   let keys = 0
+  const interrupted = (): OwnershipAnswer => ({
+    kind: 'stopped', reason: 'user-key', keys, seen: true, source: deps.inputSource?.() ?? 'unknown',
+    step: step === 0 ? 'ownership' : 'consent', elapsedMs: deps.now() - start
+  })
+  // Only an absent second step is optional. A stalled arrow, a first
+  // dialog still on screen or a late warning needs manual attention.
+  const withoutConsent = (screen: string): OwnershipAnswer =>
+    lastSelection !== undefined || hasSharePrompt(screen) || readOwnershipDialog(screen, recipient)
+      ? { kind: 'stopped', reason: 'dialog-changed', keys, seen: true }
+      : { kind: 'answered', keys, consent: false }
   while (deps.now() - start < OWNERSHIP_WATCH_MS) {
-    if (firstDoneAt !== undefined && deps.now() - firstDoneAt > CONSENT_WAIT_MS) return { kind: 'answered', keys, consent: false }
     const generation = deps.generation()
     if (generation === undefined) return { kind: 'stopped', reason: 'pane-gone', keys, seen: shownRev !== undefined }
     if (fromGeneration === undefined || (generation !== fromGeneration && generation !== fromGeneration + 1)) {
@@ -119,23 +135,26 @@ export async function answerOwnershipDialog(
       else if (session !== undefined || verified) {
         return { kind: 'stopped', reason: 'session-changed', keys, seen: shownRev !== undefined }
       }
-      if (shownRev !== undefined && deps.inputRev() !== shownRev) return { kind: 'stopped', reason: 'user-key', keys, seen: true }
+      if (shownRev !== undefined && deps.inputRev() !== shownRev) return interrupted()
       const screen = deps.screen()
+      if (firstDoneAt !== undefined && deps.now() - firstDoneAt > CONSENT_WAIT_MS) return withoutConsent(screen)
       if (proofDeadline !== undefined && deps.now() >= proofDeadline) {
         return { kind: 'stopped', reason: 'session-changed', keys, seen: true }
       }
       const dialog = STEPS[step].read(screen, recipient)
       if (dialog === null) {
         const seen = shownRev !== undefined
-        if (step === 0 && seen) return { kind: 'stopped', reason: 'dialog-changed', keys, seen }
+        if ((step === 0 && seen) || (step === 1 && (lastSelection !== undefined || hasSharePrompt(screen)))) {
+          return { kind: 'stopped', reason: 'dialog-changed', keys, seen }
+        }
         // A turn ran to its end without the dialog: the CLI never asks later.
         if (deps.busy()) sawBusy = true
         else if (sawBusy) {
-          return step === 0 ? { kind: 'stopped', reason: 'turn-ended', keys, seen } : { kind: 'answered', keys, consent: false }
+          return step === 0 ? { kind: 'stopped', reason: 'turn-ended', keys, seen } : withoutConsent(screen)
         }
       } else {
         if (shownRev === undefined && deps.inputRev() !== priorRev) {
-          return { kind: 'stopped', reason: 'user-key', keys, seen: true }
+          return interrupted()
         }
         shownRev ??= deps.inputRev()
         if (recipient === undefined) {
@@ -151,7 +170,8 @@ export async function answerOwnershipDialog(
             recipient = dialog.target
           }
         }
-        if (recipient !== dialog.target || shownRev === undefined || (step === 0 && variant !== dialog.variant)) {
+        if (step === 1 && lastSelection === undefined) variant = dialog.variant
+        if (recipient !== dialog.target || shownRev === undefined || variant !== dialog.variant) {
           return { kind: 'stopped', reason: 'dialog-changed', keys, seen: true }
         }
         // Never repeat an arrow while the CLI is still drawing its response.
@@ -185,7 +205,7 @@ export async function answerOwnershipDialog(
           }
           if (!await deps.live()) return { kind: 'stopped', reason: 'pane-gone', keys, seen: true }
           if (deps.generation() !== pinned.generation || deps.spawnId() !== pinned.spawnId) return { kind: 'stopped', reason: 'respawned', keys, seen: true }
-          if (deps.inputRev() !== shownRev) return { kind: 'stopped', reason: 'user-key', keys, seen: true }
+          if (deps.inputRev() !== shownRev) return interrupted()
           if (deps.sessionId() !== session) return { kind: 'stopped', reason: 'session-changed', keys, seen: true }
           // A resize can reflow the text during either IPC call. Parse the
           // live frame again and require the very same menu and cursor.
@@ -211,5 +231,5 @@ export async function answerOwnershipDialog(
     if (pinned && shownRev === undefined) priorRev = deps.inputRev()
     await deps.sleep(POLL_MS)
   }
-  return { kind: 'not-shown' }
+  return shownRev === undefined ? { kind: 'not-shown' } : { kind: 'stopped', reason: 'dialog-changed', keys, seen: true }
 }

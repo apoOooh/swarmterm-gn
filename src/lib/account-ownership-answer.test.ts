@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { answerOwnershipDialog, type OwnershipAnswerDeps } from './account-ownership-answer'
 import { KEY_DOWN, KEY_ENTER, KEY_UP } from './account-ownership-dialog'
-import { automationInputRevision, useTerminalTypingStore } from '@/store/terminal-typing-store'
+import { automationInputRevision, automationInputSource, noteAutomationInput, useTerminalTypingStore } from '@/store/terminal-typing-store'
 
 const dialog = (cursor: number) =>
   [
@@ -94,9 +94,54 @@ describe('answerOwnershipDialog', () => {
     expect(writes).toEqual([KEY_DOWN, KEY_DOWN, KEY_ENTER, KEY_UP, KEY_ENTER])
   })
 
+  it.each(['same', 'long to short', 'short to long', 'hidden', 'wrong login', 'new wording'])(
+    'pins the exact consent warning through Go Back, Continue and Enter (%s)', async mode => {
+      const { deps, writes } = pane({ consent: true })
+      const screen = deps.screen
+      const target = 'worker@example.test'
+      deps.screen = () => {
+        const afterUp = writes.length === 4
+        if (afterUp && mode === 'hidden') return '❯ draft'
+        const value = screen().replaceAll('me (Org)', mode === 'wrong login' && afterUp ? 'other@example.test' : target)
+        const short = mode === 'long to short' ? afterUp : mode === 'short to long' ? !afterUp : true
+        return short ? value.split('\n').map(line => line.split(' Its organization')[0]).join('\n')
+          .replace('Claude read', mode === 'new wording' ? 'Claude sent' : 'Claude read') : value
+      }
+      deps.recipientMatches = async label => label === target
+      const result = await answerOwnershipDialog(1, 'carried', deps)
+      const keys = [KEY_DOWN, KEY_DOWN, KEY_ENTER, KEY_UP, KEY_ENTER]
+      expect(writes).toEqual(keys.slice(0, mode === 'same' ? 5 : mode === 'new wording' ? 3 : 4))
+      expect(result).toMatchObject(mode === 'same' ? { kind: 'answered', consent: true } :
+        { kind: 'stopped', reason: 'dialog-changed' })
+    })
+
   it('is done after the first dialog when no share question follows', async () => {
     const { deps } = pane()
     expect(await answerOwnershipDialog(1, 'carried', deps)).toEqual({ kind: 'answered', keys: 3, consent: false })
+  })
+
+  it.each(['copy', 'consent'])('does not report success when the %s dialog remains onscreen', async stuck => {
+    const { deps, writes } = pane({ consent: true })
+    const screen = deps.screen
+    deps.screen = () => writes.length < 3 ? screen() : stuck === 'copy' ? dialog(2) : consentScreen(1)
+    expect(await answerOwnershipDialog(1, 'carried', deps)).toMatchObject({
+      kind: 'stopped', reason: 'dialog-changed', seen: true
+    })
+    expect(writes).toEqual([KEY_DOWN, KEY_DOWN, KEY_ENTER, KEY_UP].slice(0, stuck === 'copy' ? 3 : 4))
+  })
+
+  it('pins the warning during the final native profile check', async () => {
+    const { deps, writes } = pane({ consent: true })
+    const screen = deps.screen
+    let changed = false
+    deps.screen = () => screen().replaceAll('me (Org)', 'worker@example.test')
+      .replace(/ Its organization.+/, text => changed ? '' : text)
+    deps.recipientMatches = async () => {
+      if (writes.length === 4) changed = true
+      return true
+    }
+    expect(await answerOwnershipDialog(1, 'carried', deps)).toMatchObject({ reason: 'dialog-changed' })
+    expect(writes).toEqual([KEY_DOWN, KEY_DOWN, KEY_ENTER, KEY_UP])
   })
 
   it('never answers in the old generation', async () => {
@@ -159,6 +204,21 @@ describe('answerOwnershipDialog', () => {
     }
     expect(await answerOwnershipDialog(1, 'carried', deps)).toMatchObject({ reason: 'user-key' })
     expect(writes).toEqual([])
+  })
+
+  it.each([2, 3, 4])('gives phone input precedence before key %i and records only category and timing', async when => {
+    const { deps, writes } = pane({ consent: true })
+    deps.inputRev = () => automationInputRevision('phone', 0)
+    deps.inputSource = () => automationInputSource('phone')
+    deps.live = async () => {
+      if (writes.length === when) noteAutomationInput('phone', 'phone-menu')
+      return true
+    }
+    expect(await answerOwnershipDialog(1, 'carried', deps)).toEqual({
+      kind: 'stopped', reason: 'user-key', keys: when, seen: true, source: 'phone-menu',
+      step: when >= 3 ? 'consent' : 'ownership', elapsedMs: deps.now()
+    })
+    expect(writes).toEqual([KEY_DOWN, KEY_DOWN, KEY_ENTER, KEY_UP].slice(0, when))
   })
 
   it('leaves the first dialog untouched if B became C before the first observation', async () => {

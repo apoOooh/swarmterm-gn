@@ -198,7 +198,7 @@ vi.mock('@/tauri/sessions', () => ({
 }))
 vi.mock('@/lib/resume-transfer', () => ({ transferResume: mock.transferResume }))
 import { sleep } from './clock'
-import { useTerminalTypingStore as typing } from '@/store/terminal-typing-store'
+import { automationInputRevision, automationInputSource, useTerminalTypingStore as typing } from '@/store/terminal-typing-store'
 // The waits of a send must not use the page's own timers, see clock.ts.
 vi.mock('./clock', async (importOriginal) => {
   const clock = await importOriginal<typeof import('./clock')>()
@@ -4088,6 +4088,7 @@ test('manual code entry types exactly once at an empty Claude login, with no Ent
 
 test('manual controls do not depend on detection, require consent and consume each view once', async () => {
   await seePrompt()
+  const revision = automationInputRevision('secret', 0)
   expect((await currentPane()).menu).toBeUndefined()
   const q = await manualKey()
   expect(q.view).toBeTruthy()
@@ -4100,7 +4101,12 @@ test('manual controls do not depend on detection, require consent and consume ea
     await expect(execute({ ...q, ...patch } as never, connected)).rejects.toThrow()
   }
   expect(mock.write).not.toHaveBeenCalled()
+  expect(automationInputRevision('secret', 0)).toEqual(revision)
+  let atDrain: number | undefined
+  mock.drawn.mockImplementationOnce(async () => { atDrain = automationInputRevision('secret', 0) })
   const reply = await execute({ ...q, key: 'down', confirmed: undefined }, connected)
+  expect(atDrain).toBeGreaterThan(revision)
+  expect(automationInputSource('secret')).toBe('phone-menu')
   expect(mock.write).toHaveBeenLastCalledWith('secret', 'run1', '\x1b[B')
   expect(reply.manualView).toBeTruthy()
   expect(reply.manualView).not.toEqual(q.view)
@@ -4129,6 +4135,7 @@ test('manual keys revalidate after the terminal drains, even for an identical-lo
 
 test('menu keys are named, reach only an open menu and answer with the redrawn screen', async () => {
   await seePrompt()
+  const revision = automationInputRevision('secret', 0)
   expect((await currentPane()).menu).toBeUndefined()
   await expect(execute(await menuRequest({ key: 'down', menu: 'guess', view: 'guess' }), () => true)).rejects.toThrow('No key sent')
   mock.menu = { view: 'first', confirm: false }
@@ -4136,6 +4143,8 @@ test('menu keys are named, reach only an open menu and answer with the redrawn s
   const request = await menuRequest({ key: 'down' })
   vi.mocked(sleep).mockClear()
   const reply = await execute(request, () => true)
+  expect(automationInputRevision('secret', 0)).toBeGreaterThan(revision)
+  expect(automationInputSource('secret')).toBe('phone-menu')
   expect(vi.mocked(sleep).mock.calls.filter(([ms]) => ms === 60)).toHaveLength(1)
   expect(mock.write).toHaveBeenLastCalledWith('secret', 'run1', '\x1b[B')
   expect(reply).toMatchObject({ output: 'visible', menu: { id: request.menu } })

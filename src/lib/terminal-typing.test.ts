@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { classifyInput, createSubmitIntent, isBracketedPaste, isTerminalQueryReply } from './terminal-typing'
+import { Terminal } from '@xterm/headless'
+import { Terminal as BrowserTerminal } from '@xterm/xterm'
+import { classifyInput, createSubmitIntent, isBracketedPaste, isTerminalQueryReply, observeTerminalInput } from './terminal-typing'
 
 const PASTE_START = '\x1b[200~'
 const PASTE_END = '\x1b[201~'
@@ -7,6 +9,30 @@ const PASTE_END = '\x1b[201~'
 const paste = (inner: string) => `${PASTE_START}${inner}${PASTE_END}`
 
 describe('isTerminalQueryReply', () => {
+  it.each([Terminal, BrowserTerminal])('distinguishes xterm replies from user input containing identical bytes (%#)', async Xterm => {
+    const term = new Xterm({ allowProposedApi: true })
+    const seen: [string, string][] = []
+    try {
+      observeTerminalInput(term, (bytes, report) => seen.push([bytes, report]))
+      await new Promise<void>(resolve => term.write('\x1b[6n\x1b[c\x1b[5n\x1bP$qm\x1b\\', resolve))
+      const reports = ['\x1b[1;1R', '\x1b[?1;2c', '\x1b[0n', '\x1bP1$r0m\x1b\\']
+      expect(seen).toEqual(reports.map(data => [data, 'reply']))
+      for (const data of reports) term.input(data, true)
+      expect(seen.slice(reports.length)).toEqual(reports.map(data => [data, 'input']))
+      term.input('\x1b[I', false)
+      expect(seen.at(-1)).toEqual(['\x1b[I', 'reply'])
+      term.input('\x1b[I', true)
+      expect(seen.at(-1)).toEqual(['\x1b[I', 'input'])
+      term.input('\x1b[B', false)
+      expect(seen.at(-1)).toEqual(['\x1b[B', 'input'])
+    } finally { term.dispose() }
+  })
+
+  it('does not trust report bytes alone without xterm provenance', () => {
+    const events: string[] = []
+    observeTerminalInput({ onData: cb => cb('\x1b[1;1R') }, (_bytes, report) => events.push(report))
+    expect(events).toEqual(['unknown-report'])
+  })
   it('only filters complete terminal replies, including a cursor report or mode query', () => {
     for (const data of [
       '\x1b[?1;2c', '\x1b[>0;276;0c', '\x1b[?24;1R', '\x1b[3;4R', '\x1b[0n', '\x1b[?2004;1$y',
