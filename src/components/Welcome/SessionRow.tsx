@@ -10,6 +10,7 @@ import { useAppStore } from '@/store/app-store'
 interface SessionRowProps {
   session: AgentSessionEntry
   terminalId?: string
+  conflict?: boolean
   ticked: boolean
   /** True when the 12-pane cap is reached and this row isn't already ticked. */
   disabled: boolean
@@ -24,6 +25,7 @@ interface SessionRowProps {
 export function SessionRow({
   session,
   terminalId,
+  conflict,
   ticked,
   disabled,
   onToggle,
@@ -53,13 +55,14 @@ export function SessionRow({
       <input
         type="checkbox"
         checked={ticked}
-        disabled={disabled}
+        disabled={disabled || (conflict && !ticked)}
         onChange={onToggle}
         className="h-3.5 w-3.5 shrink-0 accent-primary"
       />
       <AgentIcon template={templateById(session.agentId)} className="h-4 w-4 shrink-0" />
       <span className="min-w-0 flex-1 text-sm text-foreground">
         <span className="block truncate" title={session.title}>{session.title}</span>
+        {conflict && <small className="block text-muted-foreground">Already open in another pane</small>}
         {ticked && target !== undefined && target !== (session.accountId ?? null)
           ? <small className="block text-muted-foreground">Opens this history under another account</small>
           : (session.sharedAccounts?.length ?? 0) > 1 &&
@@ -78,8 +81,9 @@ export function SessionRow({
               className="max-w-28 truncate rounded border border-input bg-background px-1 text-xs text-foreground"
             >
               {unknown && <option disabled value="choose">Choose account</option>}
-              <option value="">{defaultAccountLabel(session.agentId, defaultNames)}</option>
-              {profiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+              {(!session.ownerUnknown || session.sharedAccounts?.includes(null)) &&
+                <option value="">{defaultAccountLabel(session.agentId, defaultNames)}</option>}
+              {profiles.filter(p => !session.ownerUnknown || session.sharedAccounts?.includes(p.id)).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
           : <span className="max-w-32 truncate text-xs text-muted-foreground" title={session.ownerUnknown ? 'Choose the launch account after selecting' : source}>
               {session.ownerUnknown ? 'Choose account' : source}

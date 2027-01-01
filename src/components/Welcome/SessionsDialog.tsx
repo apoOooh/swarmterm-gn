@@ -7,6 +7,8 @@ import {
   filterSessions,
   searchSessions,
   sessionKey,
+  type openSessions,
+  matchingTerminal,
   openSessionKey,
   sessionTabCounts,
   SESSION_FILTER_TABS,
@@ -22,7 +24,7 @@ interface SessionsDialogProps {
   open: boolean
   onClose: () => void
   sessions: AgentSessionEntry[]
-  openPanes: Map<string, string>
+  openPanes: ReturnType<typeof openSessions>
   tickedKeys: ReadonlySet<string>
   onToggle: (key: string) => void
   /** Chosen subscription per row (SWA-64), shared with the composer. */
@@ -167,7 +169,8 @@ export function SessionsDialog({
                   <SessionRow
                     key={key}
                     session={s}
-                    terminalId={openPanes.get(openSessionKey(s))}
+                    terminalId={matchingTerminal(s, openPanes)}
+                    conflict={openPanes.has(openSessionKey(s))}
                     ticked={ticked}
                     disabled={!ticked && !canTickMore}
                     onToggle={() => onToggle(key)}

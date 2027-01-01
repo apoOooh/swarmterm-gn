@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 
 const id = '11111111-2222-4333-8444-555555555555'
 
-for (const mode of ['shared', 'unknown', 'changed', 'open', 'failed transfer']) {
+for (const mode of ['shared', 'unknown', 'changed', 'open', 'failed transfer', 'bad copy']) {
   test('resume picker on Pro – ' + mode, async ({ page }) => {
     await page.goto('/tests/fixtures/app.html?welcome=1')
     await expect(page.getByRole('heading', { name: 'Compose' })).toBeVisible()
@@ -13,7 +13,8 @@ for (const mode of ['shared', 'unknown', 'changed', 'open', 'failed transfer']) 
       const row = { agentId: 'claude-code', cwd: '/project', updatedAtMs: Date.now(), title: 'Menu performance',
         sessionId: id, accountId: mode === 'unknown' ? undefined : 'pro', sharedAccounts: [null, 'pro'],
         ownerUnknown: mode === 'unknown', revision: mode === 'changed' ? 'stale' : 'current' }
-      if (mode === 'failed transfer') row.sharedAccounts = ['pro']
+      if (mode === 'failed transfer' || mode === 'bad copy' || mode === 'unknown') row.sharedAccounts = ['pro']
+      if (mode === 'bad copy') f.transcript = id
       f.resumeRows = [row, { ...row, sessionId: '22222222-2222-4333-8444-555555555555',
         title: 'Other conversation', accountId: undefined, sharedAccounts: undefined }]
       if (mode === 'open') f.useAppStore.getState().createWorkspace({
@@ -38,16 +39,23 @@ for (const mode of ['shared', 'unknown', 'changed', 'open', 'failed transfer']) 
     await dialog.getByText('Menu performance').click()
     const target = dialog.getByLabel('Open in subscription')
     await expect(target).toHaveValue(mode === 'unknown' ? 'choose' : 'pro')
-    if (mode === 'unknown') await target.selectOption('pro')
-    if (mode === 'failed transfer') await target.selectOption('')
+    if (mode === 'unknown') {
+      await expect(target.locator('option[value=""]')).toHaveCount(0)
+      await target.selectOption('pro')
+    }
+    if (mode === 'failed transfer' || mode === 'bad copy') await target.selectOption('')
     await dialog.getByRole('button', { name: 'Done' }).click()
+    if (['unknown', 'failed transfer', 'bad copy'].includes(mode)) {
+      await expect(page.getByRole('button', { name: /^Create workspace/ })).toBeDisabled()
+      await page.getByLabel(/I agree to share/).check()
+    }
     await page.getByRole('button', { name: /^Create workspace/ }).click()
     if (mode === 'failed transfer') {
       await expect(page.getByText(/Could not copy a session/)).toBeVisible()
       expect(await page.evaluate(() => (window as any).fixture.counters.created)).toBe(0)
       return
     }
-    if (mode === 'changed') {
+    if (mode === 'changed' || mode === 'bad copy') {
       await expect(page.getByText(/Session changed or unavailable/)).toBeVisible()
       expect(await page.evaluate(() => (window as any).fixture.counters.created)).toBe(0)
       return

@@ -4,7 +4,7 @@
  * ids from foreign stores) is decided here so it can be unit-tested.
  */
 import { isValidSessionId } from '@/lib/resume-command'
-import { collectLeaves } from '@/lib/layout-tree'
+import { collectLeaves, type LeafNode } from '@/lib/layout-tree'
 import type { Workspace } from '@/store/app-store'
 import {
   TEMPLATES,
@@ -34,12 +34,15 @@ export function sessionKey(e: AgentSessionEntry): string {
 }
 
 /** Match the live session first. A pane may have used /resume since launch. */
-export function openSessions(workspaces: readonly Workspace[]): Map<string, string> {
-  const open = new Map<string, string>()
+export function openSessions(workspaces: readonly Workspace[]): Map<string, LeafNode[]> {
+  const open = new Map<string, LeafNode[]>()
   for (const w of workspaces) {
     for (const p of collectLeaves(w.layout)) {
       const id = p.sessionId ?? p.resumeSessionId
-      if (p.agentId && id) open.set(p.agentId + ':' + id, p.terminalId)
+      if (p.agentId && id) {
+        const key = p.agentId + ':' + id
+        open.set(key, [...(open.get(key) ?? []), p])
+      }
     }
   }
   return open
@@ -47,6 +50,12 @@ export function openSessions(workspaces: readonly Workspace[]): Map<string, stri
 
 export function openSessionKey(e: AgentSessionEntry): string {
   return e.agentId + ':' + e.sessionId
+}
+
+export function matchingTerminal(e: AgentSessionEntry, open: ReturnType<typeof openSessions>): string | undefined {
+  const members = e.sharedAccounts ?? [e.accountId ?? null]
+  return open.get(openSessionKey(e))?.find(p =>
+    !p.unverifiedSession && members.includes(p.accountId ?? null))?.terminalId
 }
 
 /** Composer filter — 'all' or one agent template id. */

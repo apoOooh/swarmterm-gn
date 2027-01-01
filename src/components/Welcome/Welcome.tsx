@@ -20,7 +20,7 @@ import { cn } from '@/lib/utils'
 import { getHomeDir } from '@/tauri/dialog'
 import { pickFolder } from '@/store/folder-picker-store'
 import { listWorktrees, createWorktree, ensureRepoWithCommit } from '@/tauri/git'
-import { listAgentSessions, verifyResumeSession } from '@/tauri/sessions'
+import { listAgentSessions, verifyResumeSession, verifyResumeTransfer } from '@/tauri/sessions'
 import { planWorktreeBranches, provisionWorktrees } from '@/lib/worktree-naming'
 import { folderName, VISIBLE_RECENT_ROWS } from '@/lib/recent-folders'
 import { useRecentsStore } from '@/store/recents-store'
@@ -31,6 +31,7 @@ import {
   mergeSessions,
   sessionKey,
   openSessions,
+  matchingTerminal,
   openSessionKey,
   filterSessions,
   sessionTabCounts,
@@ -104,8 +105,11 @@ export function Welcome(): ReactElement {
   const [tickedSessions, setTickedSessions] = useState<ReadonlySet<string>>(new Set())
   // "Open in" choice per ticked session (SWA-64); see lib/session-transfer.
   const [sessionTargets, setSessionTargets] = useState<SessionTargets>({})
-  const setSessionTarget = (key: string, accountId: string | null): void =>
+  const [approved, setApproved] = useState(false)
+  const setSessionTarget = (key: string, accountId: string | null): void => {
+    setApproved(false)
     setSessionTargets(prev => ({ ...prev, [key]: accountId }))
+  }
   const [sessionFilter, setSessionFilter] = useState<SessionFilter>('all')
   const [sessionsDialogOpen, setSessionsDialogOpen] = useState(false)
   // Recents are global, not per-folder, so unlike sessionsDialogOpen this is
@@ -258,6 +262,7 @@ export function Welcome(): ReactElement {
   useEffect(() => {
     setSessions([])
     setTickedSessions(new Set())
+    setApproved(false)
     setSessionTargets({})
     setScanState(trimmedFolder ? 'loading' : 'idle')
     // A filter chosen for one project is meaningless for the next — and so
@@ -295,6 +300,12 @@ export function Welcome(): ReactElement {
     moved: 'fromAccountId' in e && !e.sharedAccounts?.includes(e.accountId ?? null),
     fromAccountId: e.fromAccountId
   }))
+  const sharing = selected.flatMap((e, i) => {
+    const target = resumePanes[i].accountId
+    if ((!e.ownerUnknown && target === e.accountId) || sessionTargets[sessionKey(e)] === undefined) return []
+    return [e.title + ' → ' + (target ? accounts.find(a => a.id === target)?.name ?? 'Unavailable' : 'Default')]
+  })
+  const needsApproval = sharing.length > 0 && !approved
   // Ticks are kept against the FULL sessions list (above) so a selection made
   // under one filter still counts once the user switches tabs.
   const tabCounts = sessionTabCounts(sessions)
@@ -302,6 +313,7 @@ export function Welcome(): ReactElement {
   const visibleSessions = visibleSlice(filteredSessions, false, VISIBLE_SESSION_ROWS)
 
   const toggleSession = (key: string): void => {
+    setApproved(false)
     if (tickedSessions.has(key)) setSessionTargets(prev => {
       const next = { ...prev }
       delete next[key]
@@ -323,7 +335,7 @@ export function Welcome(): ReactElement {
     // Ctrl+Enter) firing while worktree provisioning is still in flight —
     // without it, a slow `git worktree add` could be kicked off twice for
     // the same plan, racing two workspaces into existence.
-    if (!canCreate || isSubmitting) return
+    if (!canCreate || isSubmitting || needsApproval) return
     setIsSubmitting(true)
     setSubmitError(null)
     try {
@@ -336,14 +348,19 @@ export function Welcome(): ReactElement {
         setSubmitError('A conversation is already open or selected twice. Choose only one copy.')
         return
       }
-      if (selected.some(e => e.ownerUnknown && sessionTargets[sessionKey(e)] === undefined)) {
+      if (selected.some(e => {
+        const target = sessionTargets[sessionKey(e)]
+        return e.ownerUnknown && (target === undefined || !e.sharedAccounts?.includes(target))
+      })) {
         setSubmitError('Choose an account for each selected session with an unknown owner.')
         return
       }
-      const verified = async () => {
+      const verified = async (afterCopy = false) => {
         const checks = await Promise.all(selected.map((e, i) => !e.revision ||
+          (afterCopy && resumePanes[i].moved ? verifyResumeTransfer(trimmedFolder, e.agentId, e.sessionId,
+            e.accountId, resumePanes[i].accountId, e.revision).catch(() => false) :
           verifyResumeSession(trimmedFolder, e.agentId, e.sessionId,
-            resumePanes[i].moved ? e.accountId : resumePanes[i].accountId, e.revision).catch(() => false)))
+            resumePanes[i].moved ? e.accountId : resumePanes[i].accountId, e.revision).catch(() => false))))
         if (checks.every(Boolean)) return true
         setSubmitError('Session changed or unavailable. Refresh the session list and choose again.')
         return false
@@ -428,7 +445,7 @@ export function Welcome(): ReactElement {
         return
       }
 
-      if (selected.length && (!await verified() || !valid())) return
+      if (selected.length && (!await verified(true) || !valid())) return
       createWorkspace({
         cwd: trimmedFolder,
         terminalCount,
@@ -461,7 +478,7 @@ export function Welcome(): ReactElement {
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [trimmedFolder, terminalCount, counts, isolateWorktrees, isGitRepo, repoSubfolder, isSubmitting, tickedSessions, sessions, sessionTargets, accounts, accountSelections]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [trimmedFolder, terminalCount, counts, isolateWorktrees, isGitRepo, repoSubfolder, isSubmitting, tickedSessions, sessions, sessionTargets, needsApproval, accounts, accountSelections]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Build caption: "4 panes · 2×2 · 2 AI agents · 2 Terminals"
   const aiCount = agentIds.filter((id) => id !== DEFAULT_TEMPLATE_ID).length
@@ -661,7 +678,8 @@ export function Welcome(): ReactElement {
                     <SessionRow
                       key={key}
                       session={s}
-                      terminalId={openPanes.get(openSessionKey(s))}
+                      terminalId={matchingTerminal(s, openPanes)}
+                      conflict={openPanes.has(openSessionKey(s))}
                       ticked={ticked}
                       disabled={!ticked && !canTickMore}
                       onToggle={() => toggleSession(key)}
@@ -815,12 +833,20 @@ export function Welcome(): ReactElement {
             </form>
           )}
 
+          {sharing.length > 0 && (
+            <label className="flex items-start gap-2 break-words text-sm">
+              <input type="checkbox" checked={approved} onChange={e => setApproved(e.target.checked)} />
+              <span>I agree to share conversation history with the selected accounts.
+                {sharing.map((line, i) => <span key={i} className="block">{line}</span>)}
+              </span>
+            </label>
+          )}
           {/* Create workspace button */}
           <div className="mt-auto">
             <Button
               className="w-full"
               onClick={() => void submit()}
-              disabled={!canCreate || isSubmitting}
+              disabled={!canCreate || isSubmitting || needsApproval}
             >
               {isSubmitting ? 'Creating worktrees…' : 'Create workspace'}
             </Button>
