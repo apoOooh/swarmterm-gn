@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [1.37.14] - 2027-01-01
+
+- After a verified Claude limit, selecting another fixed account can
+  continue the interrupted turn without dismissing the retry countdown.
+  Detected background work waits for completion or **Switch now**.
+- Full-conversation mode recognizes the shorter personal-account copy
+  warning and wrapped Claude dialogs. A changed recipient stops automation.
+- Accepted fixed account changes survive brief phone disconnects during
+  the first five minutes. The account picker shows recovery progress.
+- The phone Tasks button matches the other pane switcher controls.
+
 ## [1.37.13] - 2027-01-01
 
 - New session can find conversations across accounts in the selected
