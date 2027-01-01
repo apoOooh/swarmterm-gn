@@ -499,18 +499,11 @@ describe('pool switch runtime', () => {
     window.localStorage.setItem('swarmterm.resumeAfterSwitch', 'full')
     useAgentAccountsStore.setState(s => ({ statuses: { ...s.statuses,
       'claude-code:b': { state: 'connected', identity: 'b'.repeat(64) } } }))
-    update({ poolId: undefined })
     io.copying = undefined
-    io.screen = '────────────────\n❯ \n────────────────\n⚠ Usage limit reached · limit resets 4:20pm\nContinuing automatically at 4:20pm · esc\nto cancel · /usage-credits to continue now\nmcp ✓ | Opus 5.6 ctx 84k/200k 42%'
+    io.screen = retry('4:20pm', ' · /usage-credits to continue now\nmcp ✓ | Opus 5.6 (1M context) ctx 220k/1.0M 22%')
     useAccountSwitchScheduler()
-    start()
-    limit()
-    await flush()
-    expect(io.transfer).not.toHaveBeenCalled()
-    useAccountPoolStore.setState({ blocks: { a: NOW + 3_600_000 } })
-    useAppStore.getState().setPanePool(leaf().id, 'p')
-    rotations().ensure(id(), 'p', 'a')
-    tickPoolRotations()
+    fixedLimit()
+    joinAfterLimit()
     await flush()
     expect(io.transfer).toHaveBeenCalledOnce()
     expect(leaf().accountId).toBe('b')
@@ -534,8 +527,9 @@ describe('pool switch runtime', () => {
     expect(io.write).not.toHaveBeenCalled()
     update({ sessionId: 's' })
     session()
-    const frames = [owner(1), owner(2), consent(1), consent(0), '']
-    io.write.mockImplementation(async () => { io.screen = frames.shift()! })
+    for (const frame of [owner(1), owner(2), consent(1), consent(0), '']) {
+      io.write.mockImplementationOnce(async () => { io.screen = frame })
+    }
     await vi.advanceTimersByTimeAsync(3000)
     expect(io.write.mock.calls.map(([, spawn, key]) => [spawn, key])).toEqual(
       ['\x1b[B', '\x1b[B', '\r', '\x1b[A', '\r'].map(key => ['new', key]))
