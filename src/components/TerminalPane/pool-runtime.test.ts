@@ -14,7 +14,7 @@ import { usePendingSwitchStore } from '@/store/pending-switch-store'
 import type { AccountPool } from '@/tauri/accounts'
 import type { AgentSessionEvent } from '@/tauri/sessions'
 import type { AgentLimitEvent } from '@/tauri/agent-state'
-import { requestAccountSwitch, requestPoolSwitch, tickAccountSwitches } from './account-switch-runtime'
+import { requestAccountSwitch, requestPoolSwitch, tickAccountSwitches, useAccountSwitchScheduler } from './account-switch-runtime'
 import { startPoolRotationRuntime, tickPoolRotations } from './pool-rotation-runtime'
 import { startPoolWaitRuntime } from './pool-wait-runtime'
 import { useAccountUsageStore } from '@/store/account-usage-store'
@@ -33,15 +33,28 @@ const io = vi.hoisted(() => ({
   session: new Set<(e: AgentSessionEvent) => void>(),
   limit: new Set<(e: AgentLimitEvent) => void>(),
   spawn: 'old', generation: 1, account: 'a', status: 'running',
-  screen: '', draft: false, dialog: false, copying: false,
+  screen: '', draft: false, dialog: false, copying: false as boolean | undefined,
+  write: vi.fn(async (_id: string, _spawn: string, _key: string) => {}),
   copied: undefined as ((t: string, spawn: string, from: string, to: string) => void) | undefined
 }))
-// The dialog that leads to a copy is covered by account-ownership-runtime.test.ts.
-vi.mock('./account-switch-runtime', async original => ({
-  ...await original<typeof import('./account-switch-runtime')>(),
-  sessionCopyPending: () => io.copying,
-  setSessionCopyObserver: (fn: typeof io.copied) => { io.copied = fn }
+// Most rotation tests skip the CLI's dialog grace period. The full handoff
+// uses the real observer, timer and input checks across both generations.
+vi.mock('./account-switch-runtime', async original => {
+  const runtime = await original<typeof import('./account-switch-runtime')>()
+  return {
+    ...runtime,
+    sessionCopyPending: (id: string, at: number) => io.copying ?? runtime.sessionCopyPending(id, at),
+    setSessionCopyObserver: (fn: typeof io.copied) => {
+      io.copied = fn
+      runtime.setSessionCopyObserver(fn)
+    }
+  }
+})
+vi.mock('react', async original => ({
+  ...await original<typeof import('react')>(),
+  useEffect: (mount: () => () => void) => stops.push(mount())
 }))
+vi.mock('@/tauri/terminal', () => ({ writeTerminalChecked: io.write, isTerminalAgentAlive: async () => true }))
 
 function view() {
   const rows = io.screen.split('\n')
@@ -66,9 +79,13 @@ vi.mock('@/tauri/sessions', () => ({
     io.session.add(cb)
     return () => io.session.delete(cb)
   },
-  transferAgentSession: io.transfer
+  transferAgentSession: io.transfer,
+  matchesClaudeRecipient: async (account: string, recipient: string, identity: string) =>
+    account === 'b' && recipient === "person@example.test (person@example.test's Organization)" && identity === 'b'.repeat(64)
 }))
 vi.mock('@/tauri/agent-state', () => ({
+  onAgentSubagent: async () => () => {},
+  onAgentHook: async () => () => {},
   onAgentLimit: async (cb: (e: AgentLimitEvent) => void) => {
     io.limit.add(cb)
     return () => io.limit.delete(cb)
@@ -476,6 +493,60 @@ describe('pool switch runtime', () => {
       expect(titles().at(-1)).toContain('the pane is now in another conversation')
       expect(events().at(-1)).toBe('continue-skipped')
     }
+  })
+
+  it('carries interrupted work from fixed to pool through both Claude prompts exactly once', async () => {
+    window.localStorage.setItem('swarmterm.resumeAfterSwitch', 'full')
+    useAgentAccountsStore.setState(s => ({ statuses: { ...s.statuses,
+      'claude-code:b': { state: 'connected', identity: 'b'.repeat(64) } } }))
+    update({ poolId: undefined })
+    io.copying = undefined
+    io.screen = '────────────────\n❯ \n────────────────\n⚠ Usage limit reached · limit resets 4:20pm\nContinuing automatically at 4:20pm · esc\nto cancel · /usage-credits to continue now\nmcp ✓ | Opus 5.6 ctx 84k/200k 42%'
+    useAccountSwitchScheduler()
+    start()
+    limit()
+    await flush()
+    expect(io.transfer).not.toHaveBeenCalled()
+    useAccountPoolStore.setState({ blocks: { a: NOW + 3_600_000 } })
+    useAppStore.getState().setPanePool(leaf().id, 'p')
+    rotations().ensure(id(), 'p', 'a')
+    tickPoolRotations()
+    await flush()
+    expect(io.transfer).toHaveBeenCalledOnce()
+    expect(leaf().accountId).toBe('b')
+    const target = "person@example.test (person@example.test's Organization)"
+    const draw = (options: string[], selected: number) =>
+      options.map((o, i) => (i === selected ? '❯ ' : '  ') + o).join('\n')
+    const owner = (at: number) => [
+      'This session belongs to another account', 'Started as    another account',
+      'Logged in as  person@example.test', "              (person@example.test's Organization)",
+      draw(['Exit Claude Code', 'Change login', 'Copy to ' + target + ' and continue'], at),
+      'enter to confirm · esc to exit'
+    ].join('\n')
+    const consent = (at: number) => [
+      'Copy this session to ' + target + '?',
+      "Continuing this conversation in a new account shares its history, including the files that Claude read, with that account. Its organization's admins may be able to read it.",
+      draw(['Continue', 'Go Back'], at), 'enter to confirm · esc to cancel'
+    ].join('\n')
+    io.screen = owner(0)
+    agent('blocked')
+    await vi.advanceTimersByTimeAsync(800)
+    expect(io.write).not.toHaveBeenCalled()
+    update({ sessionId: 's' })
+    session()
+    const frames = [owner(1), owner(2), consent(1), consent(0), '']
+    io.write.mockImplementation(async () => { io.screen = frames.shift()! })
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(io.write.mock.calls.map(([, spawn, key]) => [spawn, key])).toEqual(
+      ['\x1b[B', '\x1b[B', '\r', '\x1b[A', '\r'].map(key => ['new', key]))
+    expect(io.deliver).not.toHaveBeenCalled()
+    update({ sessionId: 'copy' })
+    session('copy')
+    agent('idle')
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(io.deliver).toHaveBeenCalledOnce()
+    expect(io.deliver.mock.calls[0][2]).toContain('cut off by the limit')
+    expect(delivery().options.valid!()).toBe(true)
   })
 
   it('says so when the pane moves although the agent was never told', async () => {
