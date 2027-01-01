@@ -284,6 +284,7 @@ export type PaneAccountState = {
   /** Absent on older desktops, or when the pool is unavailable. */
   pool?: string
   rotation?: PaneRotation
+  recovery?: 'restarting' | 'copying' | 'resuming' | 'attention'
   canSwitch: boolean
   failed?: boolean
   /** Older desktops omit it, newer ones can send a reason this phone does not know. */
