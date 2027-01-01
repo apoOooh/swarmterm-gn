@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- New session can find conversations across accounts in the selected
+  folder, including profiles with no open pane. Filter by agent or
+  account, choose the launch account, or go to a conversation already open.
+- Resume finds Claude histories whose first message crosses the initial
+  scan boundary or whose first directory record names a subfolder.
 - Claude Code pool switches wait for detected background commands and
   helpers. You can choose a manual switch if the work can stop.
 - Pools have separate five-hour and weekly thresholds, initially 85% and

@@ -831,7 +831,7 @@ Each subscription keeps its own session history, so by default a conversation st
 - **Switch a running pane.** Click the subscription label in a Claude Code or Codex pane's title bar and pick another subscription. The conversation is copied to that subscription and the pane resumes it there. An idle pane without a session can switch immediately. A Claude Code pane without a turn yet has nothing to copy, so it simply restarts on the other subscription. After the first turn Swarmterm requires the transcript before switching. If it is missing, or Swarmterm cannot tell whether the conversation had a turn (for example after an app restart), the pane stays where it is. Codex always needs the transcript. While the agent is working, waits for your answer, still has subagents running, or there is unsent text in its input box, the switch is queued instead: the label shows it ("Work → Private") and its tooltip says what it is waiting for. It happens by itself once the pane is done, also while you are looking at another workspace, and the copy then includes the last turn. A pane that is not shown (in the drawer, behind a maximized pane) switches once it is shown again. Pick another subscription to change the target, or the current one (or **Cancel pending switch**) to cancel it. Restarting the agent can end background commands. Automatic pool moves wait for detected jobs. While it waits for subagents or unsent text, the menu also offers **Switch now** (ending the subagents or discarding the text), for when you accept that or the wait is wrong, for example a hint in Claude's input box read as text. Subagents are only known from Claude Code 2.1.139 on. It never skips a running turn or an open question. The original copy stays where it was, so the two continue independently from then on. If the copy fails, the pane stays on its current subscription, its label turns red with the reason, and the bell says why.
 - **No resume question after a switch.** Claude Code asks whether to resume a large or older session from a summary or in full. After a switch, Swarmterm resumes the full conversation without that question. To get the question back (a summary uses less of the new subscription's limit), choose **Let Claude Code ask** under **Settings > Terminal > Subscription switch**. It only affects the restart a switch causes; resuming elsewhere is unchanged. This relies on settings of the installed Claude Code version; if a version ignores them, the question simply appears as before.
 - **"This session belongs to another account".** Claude Code may ask to copy a conversation to a different login. In full-conversation mode Swarmterm checks the login and organization against the destination profile, the carried session and the live menu before answering. The CLI may show just an email address. Swarmterm still checks the account and organization identifiers before each key. A cross-organization confirmation can share the conversation and files Claude read with the destination organization, whose admins may be able to read them. If Swarmterm cannot verify the recipient or the prompt changes, review the question yourself. Choose **Let Claude Code ask** to answer both prompts manually.
-- **Open in when resuming.** In the composer's "Resume sessions" list (and the all-sessions dialog), a ticked Claude Code or Codex session shows an "Open in" choice. Pick another subscription, and the session is copied there before its pane starts.
+- **Resume sessions.** In the desktop composer, select the folder, then **Search all sessions**. Filter by agent and account or search the titles. Shared histories appear under each account that has them. Select a row to choose where to launch it. If the owner is unknown, choose an account explicitly. Swarmterm verifies the selected history again before launch. If a copy to another subscription fails, the workspace stays in the composer. Use **Go to pane** for a conversation that is already open.
 - **Share everything (Claude Code).** Turn on **Settings > Accounts > Share Claude Code sessions between all subscriptions**, and optionally include the Default subscription. Every subscription then sees and can resume every session, including in Claude Code's own `/resume` list. Swarmterm merges each profile's session folders into one shared store and keeps each original next to it, renamed `projects.pre-share-…` / `file-history.pre-share-…`. Close that subscription's panes before switching the setting, because Windows won't move a folder that's in use. Turning it off gives every subscription a full copy of the shared store.
 
 Codex sessions can only be copied one at a time. Codex may refuse a session from another OpenAI account; if it does, it reports the error in the pane.
@@ -1188,12 +1188,18 @@ selected. In chat you can switch between both actions in the dialog.
    and optionally give the new workspace a name. Use the PC to open your
    first workspace or choose a different folder.
 2. In **New session**, leave **Start fresh** selected for a blank chat.
-   To continue a conversation, choose **Resume existing**. Search by title,
-   check the CLI, account and time, select a row and tap **Resume in new pane**.
-   This opens the conversation with its original account in the chosen workspace
-   and leaves the other panes running. The same folder, profile, scan and
-   expiry limits as **Recent sessions** apply. This choice requires an updated
-   desktop and a signed-in Windows session. Use **Refresh** if the list expires.
+   To continue a conversation, choose **Resume existing**. On an updated,
+   signed-in PC the list starts on **All accounts** for that workspace folder,
+   including accounts with no open pane. Filter by agent or account and
+   search by title. More results can arrive as the PC checks older files.
+   Use **Go to pane** if the conversation is already open.
+   Select a conversation and check **Launch account**. The account filter
+   narrows the list without changing where the conversation will open.
+   If the owner is unclear, choose an account. Check the destination before
+   confirming a change because another account can receive the history.
+   Tap **Resume in new pane**. Other panes stay open. Use **Refresh** if
+   the results expire. For a history too large to verify on the phone,
+   use the desktop composer.
 3. For a fresh chat, choose an available agent (Claude Code or Codex), then **Default** or
    another eligible account. For a session, **Workspace setting** inherits
    the workspace's account or pool for that agent. If neither is configured,

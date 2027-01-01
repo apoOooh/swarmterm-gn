@@ -53,8 +53,9 @@ export function remoteRecentThread(
   sessionId: string,
   accountId?: string,
   before?: string,
+  revision?: string,
 ): Promise<Page> {
-  return invoke('remote_catalog', { folder, agentId, sessionId, accountId, before })
+  return invoke('remote_catalog', { folder, agentId, sessionId, accountId, before, revision })
 }
 
 export function remoteRecentToolDetail(
@@ -63,6 +64,7 @@ export function remoteRecentToolDetail(
   sessionId: string,
   accountId: string | undefined,
   detail: string,
+  revision?: string,
 ): Promise<ToolDetail> {
-  return invoke('remote_catalog', { folder, agentId, sessionId, accountId, detail })
+  return invoke('remote_catalog', { folder, agentId, sessionId, accountId, detail, revision })
 }

@@ -4,6 +4,8 @@
  * ids from foreign stores) is decided here so it can be unit-tested.
  */
 import { isValidSessionId } from '@/lib/resume-command'
+import { collectLeaves, type LeafNode } from '@/lib/layout-tree'
+import type { Workspace } from '@/store/app-store'
 import {
   TEMPLATES,
   isTemplateAvailable,
@@ -15,6 +17,11 @@ import {
 export interface AgentSessionEntry {
   agentId: string
   accountId?: string
+  /** All profiles that share this history. Null denotes Default. */
+  sharedAccounts?: (string | null)[]
+  ownerUnknown?: boolean
+  historyId?: string
+  revision?: string
   sessionId: string
   title: string
   cwd: string
@@ -24,6 +31,31 @@ export interface AgentSessionEntry {
 /** Stable identity for React keys and the ticked-set. */
 export function sessionKey(e: AgentSessionEntry): string {
   return `${e.agentId}:${e.sessionId}${e.accountId ? `:${e.accountId}` : ''}`
+}
+
+/** Match the live session first. A pane may have used /resume since launch. */
+export function openSessions(workspaces: readonly Workspace[]): Map<string, LeafNode[]> {
+  const open = new Map<string, LeafNode[]>()
+  for (const w of workspaces) {
+    for (const p of collectLeaves(w.layout)) {
+      const id = p.sessionId ?? p.resumeSessionId
+      if (p.agentId && id) {
+        const key = p.agentId + ':' + id
+        open.set(key, [...(open.get(key) ?? []), p])
+      }
+    }
+  }
+  return open
+}
+
+export function openSessionKey(e: AgentSessionEntry): string {
+  return e.agentId + ':' + e.sessionId
+}
+
+export function matchingTerminal(e: AgentSessionEntry, open: ReturnType<typeof openSessions>): string | undefined {
+  const members = e.sharedAccounts ?? [e.accountId ?? null]
+  return open.get(openSessionKey(e))?.find(p =>
+    !p.unverifiedSession && members.includes(p.accountId ?? null))?.terminalId
 }
 
 /** Composer filter — 'all' or one agent template id. */
@@ -43,10 +75,12 @@ export const VISIBLE_SESSION_ROWS = 6
 
 export function filterSessions(
   sessions: AgentSessionEntry[],
-  filter: SessionFilter
+  filter: SessionFilter,
+  account = 'all'
 ): AgentSessionEntry[] {
-  if (filter === 'all') return sessions
-  return sessions.filter((e) => e.agentId === filter)
+  const wanted = account === 'default' ? null : account
+  return sessions.filter(e => (filter === 'all' || e.agentId === filter) &&
+    (account === 'all' || (e.accountId ?? null) === wanted || e.sharedAccounts?.includes(wanted)))
 }
 
 /** Title search for the all-sessions dialog — substring, case-insensitive.

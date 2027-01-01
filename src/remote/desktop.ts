@@ -628,7 +628,7 @@ function connect() {
         }
         const serialized = JSON.stringify([inventory, admin, noticesRevision])
         if (serialized !== previous && watching()) {
-          await send(session, { ...inventory, desktopVersion, splitResumeAvailable: true, admin, noticesRevision, tasksAvailable: true, settingsAvailable: true, taskControlAvailable: true, event: 'workspace.changed' })
+          await send(session, { ...inventory, desktopVersion, splitResumeAvailable: true, resumeCatalogAvailable: true, admin, noticesRevision, tasksAvailable: true, settingsAvailable: true, taskControlAvailable: true, event: 'workspace.changed' })
           previous = serialized
         }
         const w = inventory.workspaces?.find((x) => x.id === q.workspaceId)
@@ -726,7 +726,7 @@ function connect() {
     if (q.op === 'watch') {
       if ((q.forms !== undefined && q.forms !== true) || q.formToken !== undefined || q.answer !== undefined)
         return void reply(session, { id: q.id, error: 'Invalid watch request.' })
-      if (q.account !== undefined || q.accountRevision !== undefined || q.branch !== undefined || q.before !== undefined || q.detail !== undefined || q.recentId !== undefined)
+      if (q.account !== undefined || q.accountRevision !== undefined || q.branch !== undefined || q.before !== undefined || q.detail !== undefined || q.recentId !== undefined || q.resumeQuery !== undefined)
         return void reply(session, { id: q.id, error: 'Invalid watch request.' })
       watch(session, q)
       return void reply(session, { id: q.id })

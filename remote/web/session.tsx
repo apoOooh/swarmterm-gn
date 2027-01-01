@@ -73,7 +73,8 @@ export function Session({ pc, leave, incoming }: { incoming?: { notice?: string;
     usePcConnection(pc, ref, { receive, disconnected, resetContent, notify: message => notify(message) })
   const [inventory, setInventory] = useState<Pick<Response,
     'workspaces' | 'launch' | 'note' | 'tasksAvailable' | 'taskControlAvailable' |
-    'settingsAvailable' | 'desktopVersion' | 'splitResumeAvailable' | 'admin' | 'alertAccounts' | 'adminWait'>>()
+    'settingsAvailable' | 'desktopVersion' | 'splitResumeAvailable' | 'resumeCatalogAvailable' |
+    'admin' | 'alertAccounts' | 'adminWait'>>()
   const rows = inventory?.workspaces ?? []
   useEffect(() => {
     if (pushSupport() === 'ready' && Notification.permission === 'granted')
@@ -252,7 +253,8 @@ export function Session({ pc, leave, incoming }: { incoming?: { notice?: string;
         workspaces: rows, launch: r.launch, note: r.note, admin: r.admin, adminWait: r.adminWait,
         tasksAvailable: r.tasksAvailable, taskControlAvailable: r.taskControlAvailable,
         settingsAvailable: r.settingsAvailable, desktopVersion: r.desktopVersion,
-        splitResumeAvailable: r.splitResumeAvailable, alertAccounts: r.alertAccounts,
+        splitResumeAvailable: r.splitResumeAvailable, resumeCatalogAvailable: r.resumeCatalogAvailable,
+        alertAccounts: r.alertAccounts,
       })
     }
     if (r.target && r.target === current.current && r.generation === identity.current && watching.current) {
@@ -818,6 +820,7 @@ export function Session({ pc, leave, incoming }: { incoming?: { notice?: string;
           <CreateDialog
             intent={creating}
             canResume={inventory?.splitResumeAvailable === true}
+            catalog={inventory?.resumeCatalogAvailable === true}
             client={ref.current}
             rows={rows}
             launch={inventory?.launch}
@@ -832,7 +835,15 @@ export function Session({ pc, leave, incoming }: { incoming?: { notice?: string;
               }
               if (message) notify(message)
             }}
-            open={({ workspaceId, paneId }) => {
+            open={({ workspaceId, paneId, generation }) => {
+              choose(undefined)
+              if (generation) {
+                const latest = findPane(received.current ?? [], workspaceId + '/' + paneId)
+                if (latest.w?.saved || latest.p?.generation !== generation) {
+                  notify('Pane changed. Refresh the session list and try again.')
+                  return
+                }
+              }
               directoryView.reveal(workspaceId)
               if (!target && directoryView.saved) trail.visit({ pc }, true)
               navigate(workspaceId + '/' + paneId, undefined, 'create')

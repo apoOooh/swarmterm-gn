@@ -241,3 +241,44 @@
   color: var(--muted);
   font-weight: 400;
 }
+.resume-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(126px, 100%), 1fr));
+  gap: 7px;
+}
+.resume-account {
+  padding: 8px 10px;
+  border-left: 2px solid var(--accent);
+  font-size: var(--text-14);
+}
+.resume-account select {
+  margin-top: 6px;
+}
+.resume-account select,
+.resume-filters select {
+  width: 100%;
+  min-height: 44px;
+  padding: 6px;
+  background: var(--bg);
+  color: inherit;
+  border: 1px solid #364153;
+  border-radius: 10px;
+}
+.resume-confirm {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  gap: 10px;
+  margin-top: 6px;
+}
+.resume-confirm input {
+  flex: none;
+  width: 20px;
+  min-height: 20px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.create-accounts button.resume-more {
+  justify-content: center;
+  color: var(--accent);
+}

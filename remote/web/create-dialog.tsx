@@ -2,36 +2,32 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Check, ChevronDown, Folder, FolderPlus, MessageSquarePlus, Repeat, UserRound, X } from 'lucide-react'
 import {
   MAX_WORKSPACE_NAME_LENGTH, WORKSPACE_ACCOUNT, validWorkspaceName,
-  RECENT_TTL_MS, type Recent, type LaunchAgent, type RemotePool, type Response, type Workspace,
+  type LaunchAgent, type RemotePool, type Response, type Workspace,
 } from '../../src/remote/protocol'
 import { Usage } from './accounts'
 import { poolSummary } from './pools'
 import { AgentIcon, agentName } from './agent'
 import type { Client } from './client'
 import { useDialog } from './dialog'
-import { newDestination, sourceChanged, sourceFor, unavailable, type CreateIntent } from './create'
-import { deferScan, scanDelay } from './recent-scan'
+import { labelFor, newDestination, sourceChanged, sourceFor, unavailable, type CreateIntent } from './create'
+import { ResumePicker, resumeAccounts, type ResumeChoice } from './resume-picker'
 import './create-dialog.css'
 
 type Props = {
   intent: CreateIntent
   canResume: boolean
+  catalog: boolean
   client: Client
   rows: Workspace[]
   launch?: LaunchAgent[]
   partial: boolean
   current?: string
   close: (notice?: string, reveal?: string) => void
-  open: (destination: NonNullable<Response['created']>) => void
+  open: (destination: NonNullable<Response['created']> & { generation?: string }) => void
 }
 
 const legacy: LaunchAgent[] = [{ agent: 'codex', accounts: [] }, { agent: 'claude-code', accounts: [] }]
 const checkWorkspaces = 'Check Workspaces on your PC before trying again.'
-
-function labelFor(row: { name: string }, rows: { name: string }[]) {
-  const duplicate = rows.some((other) => other !== row && row.name === other.name)
-  return duplicate ? row.name + ' · ' + (rows.indexOf(row) + 1) : row.name
-}
 
 function Accounts({ usageAvailable, accounts, pools, session, value, select, busy }: {
   usageAvailable?: boolean
@@ -71,7 +67,7 @@ function Accounts({ usageAvailable, accounts, pools, session, value, select, bus
   )
 }
 
-export function CreateDialog({ intent, canResume, client, rows, launch, partial, current, close, open }: Props) {
+export function CreateDialog({ intent, canResume, catalog, client, rows, launch, partial, current, close, open }: Props) {
   const dialog = useDialog(intent.trigger, 'h2')
   const [op, setOp] = useState(intent.op)
   const session = op === 'session.create'
@@ -85,34 +81,11 @@ export function CreateDialog({ intent, canResume, client, rows, launch, partial,
   })
   const workspace = workspaces.find((w) => w.id === source?.workspaceId)
   const [resume, setResume] = useState(false)
-  const [scan, setScan] = useState<Response>()
-  const [revision, refresh] = useState(0)
-  const [query, search] = useState('')
-  const [picked, pick] = useState<Recent>()
+  const [picked, pick] = useState<ResumeChoice>()
   const [expired, expire] = useState(false)
-  const folder = resume && session && workspace?.id
-  useEffect(() => {
-    if (!folder) return
-    let cancelled = false
-    let expiry: number | undefined
-    const timer = window.setTimeout(async () => {
-      deferScan()
-      expiry = window.setTimeout(() => expire(true), RECENT_TTL_MS)
-      const result = await client.request({ op: 'session.list', workspaceId: folder, forSplit: true })
-      deferScan()
-      if (!cancelled) setScan(result)
-    }, scanDelay())
-    return () => {
-      cancelled = true
-      clearTimeout(timer)
-      clearTimeout(expiry)
-    }
-  }, [client, folder, revision])
   function resetList() {
-    setScan(undefined)
     pick(undefined)
     expire(false)
-    search('')
     setDelivery(undefined)
   }
   const [name, setName] = useState('')
@@ -129,9 +102,10 @@ export function CreateDialog({ intent, canResume, client, rows, launch, partial,
   const created = response?.error ? undefined : response?.created
   const busy = delivery === 'sending' || !!created
   const staleSource = !!source && sourceChanged(source, workspace)
-  const matches = scan?.recent?.filter(row => row.name.toLowerCase().includes(query.trim().toLowerCase()))
-  const original = (row: Recent) => agents.find(a => a.agent === row.agent)?.accounts.find(a => a.id === row.account)
-  const staleAccount = !!pool?.partial || (resume ? !!picked && !original(picked) : (!!agent && !selected) || (!!account && !pool && !selected?.accounts.some((a) => a.id === account)))
+  const destination = picked && resumeAccounts(picked.row, agents).find(a => a.id === picked.account)
+  const staleAccount = resume
+    ? !!picked?.account && !destination
+    : !!pool?.partial || (!!agent && !selected) || (!!account && !pool && !selected?.accounts.some(a => a.id === account))
   const problem = unavailable(op, workspaces, workspace) ??
     (launch && !agents.length ? 'No agents available. Check the agents on your PC.' : undefined)
   const badName = !session && !!name.trim() && !validWorkspaceName(name)
@@ -150,7 +124,9 @@ export function CreateDialog({ intent, canResume, client, rows, launch, partial,
   useLayoutEffect(() => {
     if (badName) invalidName.current?.scrollIntoView({ block: 'nearest' })
   }, [badName])
-  const disabled = (resume ? !canResume || !picked || expired : account === null || !selected) ||
+  const readyToResume = canResume && !expired && destination && picked &&
+    (picked.account === picked.row.account || picked.confirmed)
+  const disabled = (resume ? !readyToResume : account === null || !selected) ||
     busy || !workspace || staleSource || staleAccount || !!problem || badName ||
     (session && !source?.generation) || (!session && !!launch && !account)
 
@@ -175,13 +151,14 @@ export function CreateDialog({ intent, canResume, client, rows, launch, partial,
     close(busy ? 'Request sent. ' + checkWorkspaces : undefined)
   }
   async function submit() {
-    if (disabled || !source || !selected || (!resume && account === null)) return
+    if (disabled || !source || (resume ? !picked : !selected || account === null)) return
     setDelivery('sending')
     const result = await client.request(resume && picked ? {
       op: 'session.split', workspaceId: source.workspaceId, paneId: source.paneId, generation: source.generation,
-      recentId: picked.id, agent: picked.agent, account: picked.account,
+      recentId: picked.row.id, agent: picked.row.agent, account: picked.account,
+      ...(picked.confirmed && { confirmed: true }),
     } : {
-      op, workspaceId: source.workspaceId, agent: selected.agent,
+      op, workspaceId: source.workspaceId, agent,
       ...(session && { paneId: source.paneId, generation: source.generation }),
       // Only launch-aware PCs can precheck the inherited account or pool.
       ...(pool ? { pool: pool.id, poolRevision: pool.revision }
@@ -212,7 +189,7 @@ export function CreateDialog({ intent, canResume, client, rows, launch, partial,
       }
       const target = rows.find((w) => !w.saved && w.id === created.workspaceId)
       const pane = target?.panes.find((p) => p.id === created.paneId)
-      if (pane?.generation && pane.agent === (picked?.agent ?? agent)) open(created)
+      if (pane?.generation && pane.agent === (picked?.row.agent ?? agent)) open(created)
     }
   }, [rows, agent, picked, source, busy, delivery, response, created, staleSource, staleAccount, open, close])
   useEffect(() => {
@@ -284,34 +261,9 @@ export function CreateDialog({ intent, canResume, client, rows, launch, partial,
             </div>
           )}
           {resume && workspace && (
-            <div className="create-accounts" role="group" aria-label="Recent sessions">
-              <div className="create-label">Recent sessions
-                <button ref={refreshList} disabled={busy || !scan} onClick={() => { resetList(); refresh(n => n + 1) }}>Refresh</button>
-              </div>
-              {!scan ? <small role="status">Looking for sessions…</small>
-                : scan.error || !matches ? <small role="alert">Could not load sessions. Refresh to try again.</small>
-                : <>
-                  {!!scan.recent?.length && !scan.recent.some(original) &&
-                    <small role="alert">No matching accounts available. Check the desktop version and profiles on your PC.</small>}
-                  {scan.note && <small>{scan.note}</small>}
-                  {expired && !busy && <small role="alert">Refresh the list before resuming.</small>}
-                  {!scan.recent?.length ? <small>No inactive sessions found for this folder and its open profiles.</small>
-                    : <label className="create-name">
-                      <input type="search" aria-label="Search recent sessions" placeholder="Search recent sessions"
-                        value={query} disabled={busy} onChange={event => { search(event.target.value); pick(undefined) }} />
-                    </label>}
-                  {!!scan.recent?.length && !matches.length && <small>No matching sessions.</small>}
-                  {matches.map(row => {
-                    const profile = original(row)
-                    return <button key={row.id} disabled={busy || expired || !profile} aria-pressed={picked?.id === row.id}
-                      onClick={() => pick(row)}>
-                      <AgentIcon agent={row.agent} />
-                      <span>{row.name}<small className="pool-summary">{agentName(row.agent)} · {profile?.name ?? 'Account unavailable'} · {new Date(row.updatedAtMs).toLocaleString()}</small></span>
-                      {picked?.id === row.id && <Check size={17} aria-hidden="true" />}
-                    </button>
-                  })}
-                </>}
-            </div>
+            <ResumePicker key={workspace.id} workspaceId={workspace.id} agents={agents} rows={rows}
+              client={client} catalog={catalog} busy={busy} open={open} picked={picked} pick={pick}
+              expired={expired} expire={expire} reset={resetList} refreshList={refreshList} />
           )}
           {!resume && agents.length > 0 && (
             <div className="create-agents" role="group" aria-label="Agent">
@@ -340,6 +292,7 @@ export function CreateDialog({ intent, canResume, client, rows, launch, partial,
       <div className="create-actions">
         {!busy && !!workspaces.length && (problem || response?.error) && <p role="alert">{problem ?? response?.error}</p>}
         {!resume && account === null && <small>Choose an account or pool to try again.</small>}
+        {resume && destination && !expired && <small>Launch with {destination.label}</small>}
         <button onClick={dismiss}>{busy ? 'Close' : 'Cancel'}</button>
         <button ref={submitButton} className="primary" aria-live="polite" disabled={!missing && disabled}
           onClick={() => missing ? pickWorkspace() : void submit()}>
