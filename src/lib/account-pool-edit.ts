@@ -16,6 +16,7 @@ export interface PoolDraft {
   name: string
   members: PoolMember[]
   threshold: number
+  weeklyThreshold: number
   whenExhausted: AccountPool['whenExhausted']
 }
 
@@ -28,11 +29,12 @@ export const POOL_THRESHOLD_DEFAULT = 85
 export const POOL_WEEKLY_THRESHOLD_DEFAULT = 95
 
 export function newPoolDraft(): PoolDraft {
-  return { name: '', members: [], threshold: POOL_THRESHOLD_DEFAULT, whenExhausted: 'resume' }
+  return { name: '', members: [], threshold: POOL_THRESHOLD_DEFAULT, weeklyThreshold: POOL_WEEKLY_THRESHOLD_DEFAULT, whenExhausted: 'resume' }
 }
 
 export function draftFromPool(pool: AccountPool): PoolDraft {
-  return { expected: pool, id: pool.id, name: pool.name, members: [...pool.members], threshold: pool.threshold, whenExhausted: pool.whenExhausted }
+  return { expected: pool, id: pool.id, name: pool.name, members: [...pool.members], threshold: pool.threshold,
+    weeklyThreshold: pool.weeklyThreshold ?? POOL_WEEKLY_THRESHOLD_DEFAULT, whenExhausted: pool.whenExhausted }
 }
 
 /**
@@ -79,8 +81,10 @@ export function validateDraft(draft: PoolDraft, accounts: readonly { id: string;
       return 'A pool member is not a Claude Code account.'
     }
   }
-  if (!Number.isInteger(draft.threshold) || draft.threshold < POOL_THRESHOLD_MIN || draft.threshold > POOL_THRESHOLD_MAX) {
-    return `The threshold must be a whole number from ${POOL_THRESHOLD_MIN} to ${POOL_THRESHOLD_MAX} %.`
+  for (const [label, value] of [['five-hour', draft.threshold], ['weekly', draft.weeklyThreshold]] as const) {
+    if (!Number.isInteger(value) || value < POOL_THRESHOLD_MIN || value > POOL_THRESHOLD_MAX) {
+      return `The ${label} threshold must be a whole number from ${POOL_THRESHOLD_MIN} to ${POOL_THRESHOLD_MAX}%.`
+    }
   }
   if (draft.whenExhausted !== 'resume' && draft.whenExhausted !== 'notify') return 'Choose what happens when every account is used up.'
   return null

@@ -39,7 +39,7 @@
 }
 .session-quota {
   flex: none;
-  max-width: 65%;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -193,6 +193,11 @@
 }
 .session-controls > .pane-account > bdi { text-align: right; }
 .session-controls > .pane-account > svg:last-child { grid-area: 1 / 5; }
+.session-controls > .pane-account > .pool-reason {
+  grid-column: 2 / 6;
+  white-space: normal;
+  text-align: left;
+}
 .session-controls > .pane-account > .pane-account-status,
 .session-controls > .pane-account > .account-window {
   grid-column: 2 / 6;
