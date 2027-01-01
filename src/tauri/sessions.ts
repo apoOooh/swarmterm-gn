@@ -49,6 +49,18 @@ export function verifyResumeCopy(
   return invoke('verify_resume_session', { folder, agentId, sessionId, accountId, historyId, remote })
 }
 
+/** Desktop suggestions only fingerprint the file. Compare the selected
+ *  source and the actual destination in full after a transfer. */
+export function verifyResumeTransfer(
+  folder: string, agentId: string, sessionId: string, fromAccountId: string | undefined,
+  toAccountId: string | undefined, revision: string,
+): Promise<boolean> {
+  return invoke('verify_resume_session', {
+    folder, agentId, sessionId, accountId: fromAccountId, revision, remote: false,
+    transfer: { accountId: toAccountId ?? null },
+  })
+}
+
 /** `fresh`: Claude started a new conversation (start, `/clear`): no turn yet. */
 export interface AgentSessionEvent { terminalId: string; spawnId: string; agentId: string; sessionId: string; atMs: number; fresh?: boolean }
 export const onAgentSession = (handler: (e: AgentSessionEvent) => void): Promise<UnlistenFn> =>
