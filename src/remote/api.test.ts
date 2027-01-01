@@ -8,6 +8,8 @@ import { questionScreen, questionResult } from '@/lib/question-screen'
 import { workspaceGeneration } from './close'
 import { useAppStore, type Workspace } from '@/store/app-store'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
+import { accountUsageKey } from '@/lib/account-usage'
+import { runSwitch, type SwitchDeps } from '@/lib/account-switch-runner'
 import { useAgentAvailabilityStore } from '@/store/agent-availability-store'
 import { useAccountPoolStore } from '@/store/account-pool-store'
 import type { AccountPool } from '@/tauri/accounts'
@@ -198,7 +200,7 @@ vi.mock('@/tauri/sessions', () => ({
 }))
 vi.mock('@/lib/resume-transfer', () => ({ transferResume: mock.transferResume }))
 import { sleep } from './clock'
-import { useTerminalTypingStore as typing } from '@/store/terminal-typing-store'
+import { automationInputRevision, automationInputSource, useTerminalTypingStore as typing } from '@/store/terminal-typing-store'
 // The waits of a send must not use the page's own timers, see clock.ts.
 vi.mock('./clock', async (importOriginal) => {
   const clock = await importOriginal<typeof import('./clock')>()
@@ -295,6 +297,14 @@ beforeEach(async () => {
   useAgentAccountsStore.setState({
     accounts: [{ id: 'private-id', name: 'Work', agentId: 'codex', configDir: 'private-dir' }],
     refresh: vi.fn(async () => {}),
+    statuses: {},
+    refreshStatus: async (agent, account, live) => {
+      if (live) throw Error('unexpected live usage request')
+      const key = accountUsageKey(agent, account)
+      const status = { state: 'connected' as const, identity: 'fixture:' + key }
+      useAgentAccountsStore.setState(s => ({ statuses: { ...s.statuses, [key]: status } }))
+      return status
+    },
   })
   useAgentAvailabilityStore.setState({ availability: {}, refresh: vi.fn(async () => {}) })
   mock.inspect.mockReset().mockResolvedValue({
@@ -3214,6 +3224,113 @@ function queuedPick() {
     from: mock.account, to: undefined, sessionId: mock.session, source: 'user' as const, queuedAt: Date.now() }
 }
 
+test('fixed picks survive a transient disconnect but not stale wire requests or expired authorization', async () => {
+  const pending = queuedPick()
+  mock.state = 'working'
+  const q = await accountRequest()
+  let live = true
+  await execute(q, () => live, undefined, undefined, () => true)
+  const remote = mock.switch.mock.calls[0][2]
+  const store = usePendingSwitchStore.getState()
+  const pick = { ...pending, remote }
+  store.queue(pick, 'agent-working')
+  const deps: SwitchDeps = {
+    now: Date.now,
+    pane: () => ({ ...pending, accountId: pending.from }),
+    current: p => usePendingSwitchStore.getState().byId.secret === p,
+    snapshot: () => ({
+      agentState: mock.state === 'working' ? 'working' : 'idle', agentSinceMs: 0, liveComposer: true,
+      mounted: true, focused: false, lastKeyAt: undefined, draft: false, dirty: false, subagents: 0,
+    }),
+    transfer: vi.fn(async () => true),
+    apply: vi.fn(),
+  }
+  try {
+    live = false
+    clearPeerCatalogs({ keepSavedChats: true })
+    expect(await runSwitch(pick, deps)).toEqual({ kind: 'held', hold: 'agent-working' })
+    expect(deps.transfer).not.toHaveBeenCalled()
+    const pane = await currentPane()
+    expect(pane.account?.pending?.target).toBeTruthy()
+    expect(pane.account?.pending?.target).not.toBe(q.account)
+    await expect(execute(q, connected)).rejects.toThrow()
+    expect(mock.switch).toHaveBeenCalledTimes(1)
+    expect(remote.authorized()).toBe(true)
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 295_000)
+    mock.state = 'idle'
+    expect(await runSwitch(pick, deps)).toEqual({ kind: 'switched' })
+    expect(deps.apply).toHaveBeenCalledTimes(1)
+    clock.mockReturnValue(now + 300_000)
+    expect(await runSwitch(pick, deps)).toEqual({ kind: 'dropped', reason: 'remote-authorization-lost' })
+    expect(deps.transfer).toHaveBeenCalledTimes(1)
+    store.drop('secret')
+    expect(await runSwitch(pick, deps)).toEqual({ kind: 'stale' })
+  } finally {
+    vi.restoreAllMocks()
+    store.drop('secret')
+  }
+})
+
+test('a fixed pick can wait for long jobs while the original phone stays connected', async () => {
+  queuedPick()
+  let live = true
+  await execute(await accountRequest(), () => live, undefined, undefined, connected)
+  const { authorized } = mock.switch.mock.calls[0][2]
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 600_000)
+  try {
+    expect(authorized()).toBe(true)
+    live = false
+    clearPeerCatalogs({ keepSavedChats: true })
+    expect(authorized()).toBe(false)
+  } finally { clock.mockRestore() }
+})
+
+test.each(['pairing', 'profile', 'source login', 'target login', 'process', 'session', 'reset'])(
+  'fixed picks lose authorization after a change of %s', async change => {
+    queuedPick()
+    let paired = true
+    await execute(await accountRequest(), connected, undefined, undefined, () => paired)
+    const { authorized } = mock.switch.mock.calls[0][2]
+    expect(authorized()).toBe(true)
+    const { accounts, statuses } = useAgentAccountsStore.getState()
+    if (change === 'pairing') paired = false
+    if (change === 'profile') {
+      useAgentAccountsStore.setState({ accounts: [] })
+      useAgentAccountsStore.setState({ accounts })
+    }
+    if (change.endsWith('login')) {
+      const key = change === 'source login' ? 'codex:private-id' : 'codex:'
+      useAgentAccountsStore.setState({ statuses: { ...statuses, [key]: { state: 'connected', identity: 'other' } } })
+      useAgentAccountsStore.setState({ statuses })
+    }
+    if (change === 'process') mock.generation = 'run2'
+    if (change === 'session') {
+      mock.session = 'other'
+      await currentPane()
+    }
+    if (change === 'reset') clearPeerCatalogs()
+    expect(authorized()).toBe(false)
+  })
+
+test('fixed picks reject an unverifiable login', async () => {
+  queuedPick()
+  useAgentAccountsStore.setState({ refreshStatus: async () => undefined })
+  await expect(execute(await accountRequest(), connected)).rejects.toThrow()
+  expect(mock.switch).not.toHaveBeenCalled()
+})
+
+test('pane accounts publish recovery even after the queue has cleared', async () => {
+  queuedPick()
+  const { setRecovery } = usePendingSwitchStore.getState()
+  try {
+    setRecovery('secret', 'copying')
+    expect((await currentPane()).account?.recovery).toBe('copying')
+    setRecovery('secret', 'attention')
+    expect((await currentPane()).account?.recovery).toBe('attention')
+  } finally { setRecovery('secret') }
+})
+
 test('Claude timed retry with a custom model status accepts a message without cancelling the timer', async () => {
   mock.agent = 'claude-code'
   const draw = (text = '') => {
@@ -3293,9 +3410,9 @@ test.each(['subagents', 'draft'] as const)('pane accounts confirm exactly one ma
   } finally { store.drop('secret') }
 })
 
-test('pane accounts confirm only the displayed Claude pool jobs, on this pane and this connection', async () => {
+test.each(['pool', 'user'] as const)('pane accounts confirm only the displayed Claude %s jobs, on this pane and this connection', async source => {
   mock.agent = 'claude-code'
-  const pending = { ...queuedPick(), agentId: mock.agent, source: 'pool' as const, poolId: 'private-pool',
+  const pending = { ...queuedPick(), agentId: mock.agent, source, poolId: source === 'pool' ? 'private-pool' : undefined,
     spawnId: mock.generation, backgroundRevision: 'opaque-revision' }
   const { layout } = snapshot()
   if (layout.type !== 'leaf') throw Error()
@@ -3319,13 +3436,39 @@ test('pane accounts confirm only the displayed Claude pool jobs, on this pane an
     store.queue(changed, 'background')
     await expect(execute({ ...stale, confirmed: true }, connected)).rejects.toThrow()
     let active = true
-    await execute({ ...await accountRequest(), op: 'account.force', confirmed: true }, () => active)
+    await execute({ ...await accountRequest(), op: 'account.force', confirmed: true }, () => active, undefined, undefined, connected)
     expect(mock.confirmSwitch).toHaveBeenCalledWith(changed, expect.objectContaining({ allowHold: 'background' }))
     const { authorized } = mock.confirmSwitch.mock.calls[0][1]
     expect(authorized()).toBe(true)
     active = false
     expect(authorized()).toBe(false)
     expect(mock.pool).not.toHaveBeenCalled()
+  } finally { store.drop('secret') }
+})
+
+test.each(['working', 'blocked'])('pane accounts require a live retry for a %s Claude background override', async state => {
+  mock.agent = 'claude-code'
+  mock.state = state
+  const pending = { ...queuedPick(), agentId: mock.agent, spawnId: mock.generation, backgroundRevision: 'opaque' }
+  useAgentAccountsStore.setState({
+    accounts: [{ id: mock.account!, name: 'Work', agentId: 'claude-code', configDir: 'private' }],
+  })
+  const store = usePendingSwitchStore.getState()
+  store.queue(pending, 'background')
+  try {
+    expect((await currentPane()).account?.pending?.canForce).toBeUndefined()
+    const rule = '─'.repeat(70)
+    const rows = [rule, '❯ ', rule, '⚠ Usage limit reached · limit resets 9:50pm',
+      'Continuing automatically at 9:50pm · esc to cancel',
+      '⏵⏵ auto mode on · 4 background tasks · ← 5 agents · ↓ to manage']
+    show(rows, 1)
+    expect((await currentPane()).account?.pending?.canForce).toBe(true)
+    await execute({ ...await accountRequest(), op: 'account.force', confirmed: true }, connected)
+    const { authorized } = mock.confirmSwitch.mock.calls[0][1]
+    expect(authorized()).toBe(true)
+    show([...rows, 'Enter to confirm · Esc to cancel'], 1)
+    expect(authorized()).toBe(false)
+    expect((await currentPane()).account?.pending?.canForce).toBeUndefined()
   } finally { store.drop('secret') }
 })
 
@@ -4088,6 +4231,7 @@ test('manual code entry types exactly once at an empty Claude login, with no Ent
 
 test('manual controls do not depend on detection, require consent and consume each view once', async () => {
   await seePrompt()
+  const revision = automationInputRevision('secret', 0)
   expect((await currentPane()).menu).toBeUndefined()
   const q = await manualKey()
   expect(q.view).toBeTruthy()
@@ -4100,7 +4244,12 @@ test('manual controls do not depend on detection, require consent and consume ea
     await expect(execute({ ...q, ...patch } as never, connected)).rejects.toThrow()
   }
   expect(mock.write).not.toHaveBeenCalled()
+  expect(automationInputRevision('secret', 0)).toEqual(revision)
+  let atDrain: number | undefined
+  mock.drawn.mockImplementationOnce(async () => { atDrain = automationInputRevision('secret', 0) })
   const reply = await execute({ ...q, key: 'down', confirmed: undefined }, connected)
+  expect(atDrain).toBeGreaterThan(revision)
+  expect(automationInputSource('secret')).toBe('phone-menu')
   expect(mock.write).toHaveBeenLastCalledWith('secret', 'run1', '\x1b[B')
   expect(reply.manualView).toBeTruthy()
   expect(reply.manualView).not.toEqual(q.view)
@@ -4129,6 +4278,7 @@ test('manual keys revalidate after the terminal drains, even for an identical-lo
 
 test('menu keys are named, reach only an open menu and answer with the redrawn screen', async () => {
   await seePrompt()
+  const revision = automationInputRevision('secret', 0)
   expect((await currentPane()).menu).toBeUndefined()
   await expect(execute(await menuRequest({ key: 'down', menu: 'guess', view: 'guess' }), () => true)).rejects.toThrow('No key sent')
   mock.menu = { view: 'first', confirm: false }
@@ -4136,6 +4286,8 @@ test('menu keys are named, reach only an open menu and answer with the redrawn s
   const request = await menuRequest({ key: 'down' })
   vi.mocked(sleep).mockClear()
   const reply = await execute(request, () => true)
+  expect(automationInputRevision('secret', 0)).toBeGreaterThan(revision)
+  expect(automationInputSource('secret')).toBe('phone-menu')
   expect(vi.mocked(sleep).mock.calls.filter(([ms]) => ms === 60)).toHaveLength(1)
   expect(mock.write).toHaveBeenLastCalledWith('secret', 'run1', '\x1b[B')
   expect(reply).toMatchObject({ output: 'visible', menu: { id: request.menu } })

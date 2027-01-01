@@ -30,7 +30,7 @@ import {
   type RotationAction,
   type RotationSnapshot
 } from '@/lib/pool-switch'
-import { getTerminalGeneration, getTerminalSpawnId } from '@/lib/terminal-registry'
+import { getRemoteInput, getTerminalGeneration, getTerminalSpawnId } from '@/lib/terminal-registry'
 import { HOLD_RECHECK_MS } from '@/lib/war-room-delivery'
 import { onAgentLimit, type AgentLimitEvent } from '@/tauri/agent-state'
 import { reportPoolAlert, reportLimitAlert } from '@/lib/pool-alerts'
@@ -538,7 +538,10 @@ function onLimit(e: AgentLimitEvent, active?: () => boolean): 'pending' | void {
   const key = accountUsageKey('claude-code', leaf.accountId)
   const status = useAgentAccountsStore.getState().statuses[key]
   if (!e.identity) return
-  if (status && (status.state !== 'connected' || status.identity !== e.identity)) {
+  const pools = useAccountPoolStore.getState()
+  const pooled = pools.pools.some((p) => p.provider === 'claude-code' && p.members.includes(account))
+  if (pooled && !status) return 'pending'
+  if (status?.state !== 'connected' || status.identity !== e.identity) {
     if (active) void refreshClaudeEventLogin(leaf.accountId).then(() => {
       const live = findLeaf(e.terminalId)
       const refreshed = useAgentAccountsStore.getState().statuses[key]
@@ -547,9 +550,6 @@ function onLimit(e: AgentLimitEvent, active?: () => boolean): 'pending' | void {
     })
     return
   }
-  const pools = useAccountPoolStore.getState()
-  const pooled = pools.pools.some((p) => p.provider === 'claude-code' && p.members.includes(account))
-  if (pooled && !status) return 'pending'
   const cached = useAccountUsageStore.getState().byAccount[key]
   const usage = cached?.identity === e.identity ? cached : undefined
   const window = usageWindow(usage, e.window === 'five-hour' ? 'fiveHour' : 'sevenDay', now)
@@ -653,6 +653,11 @@ function targetOk(p: PendingSwitch): boolean | SourceDrop {
  *  its subagents died with the limit and its holds are bounded
  *  (`waiveHolds`). */
 function limitedSwitch(p: PendingSwitch): boolean {
+  if (p.source === 'user') {
+    const hit = fixedLimits.get(p.terminalId)
+    return !!hit && hit.event.spawnId === p.spawnId && hit.event.sessionId === p.sessionId &&
+      hit.event.identity === p.binding?.fromIdentity && currentFixedLimit(p.terminalId, Date.now())
+  }
   const trigger = usePoolRotationStore.getState().get(p.terminalId)?.trigger
   return isLimitedSwitch(trigger, useAccountPoolStore.getState().blocks[blockKey(p.from ?? null)], Date.now())
 }
@@ -677,6 +682,10 @@ export function startPoolRotationRuntime(): () => void {
   let disposed = false
   const active = () => !disposed
   const deferred = new Map<string, { event: AgentLimitEvent, expires: number }>()
+  function recordWork(id: string, at: number) {
+    lastWorkAt.set(id, Math.max(at, lastWorkAt.get(id) ?? 0))
+    if (at >= (fixedLimits.get(id)?.event.atMs ?? Infinity)) fixedLimits.delete(id)
+  }
   const unlistenLimit = onAgentLimit((e) => {
     const key = `${e.terminalId}|${e.window}`
     if (disposed) return
@@ -684,6 +693,8 @@ export function startPoolRotationRuntime(): () => void {
     else deferred.delete(key)
   })
   const unlistenSession = onAgentSession((e) => {
+    if (!disposed && e.prompt && e.agentId === 'claude-code' && e.spawnId === getTerminalSpawnId(e.terminalId))
+      recordWork(e.terminalId, e.atMs)
     const r = usePoolRotationStore.getState().get(e.terminalId)
     if (!r || !sessionResumed(r, getTerminalGeneration(e.terminalId)) || e.agentId !== 'claude-code' ||
         e.sessionId !== r.sessionId || !stillResumed(e.terminalId, { ...r, spawnId: e.spawnId })) return
@@ -712,8 +723,10 @@ export function startPoolRotationRuntime(): () => void {
     for (const id in cur.byId) {
       const state = cur.byId[id]
       if (state === prev.byId[id] || state.state !== 'working') continue
-      lastWorkAt.set(id, state.sinceMs)
-      if (state.sinceMs >= (fixedLimits.get(id)?.event.atMs ?? Infinity)) fixedLimits.delete(id)
+      // The idle hook expires while the retry countdown still paints
+      // activity. Only the main session's prompt proves a new turn here.
+      if (fixedLimits.has(id) && getRemoteInput(id)?.retry) continue
+      recordWork(id, state.sinceMs)
     }
     for (const id of Object.keys(usePoolRotationStore.getState().byId)) {
       if (cur.byId[id] === prev.byId[id]) continue

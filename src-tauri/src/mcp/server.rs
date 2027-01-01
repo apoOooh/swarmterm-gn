@@ -844,6 +844,7 @@ async fn hook_handler(
             let _ = app.emit(
                 "agent:session",
                 &crate::hook::AgentSessionEvent {
+                    prompt: matches!(body.signal, crate::hook::Signal::Working),
                     spawn_id: spawn_id.clone(),
                     terminal_id: terminal_id.clone(),
                     agent_id: session.agent_id.clone(),

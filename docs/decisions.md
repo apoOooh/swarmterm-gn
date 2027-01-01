@@ -5,6 +5,13 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
 ## 2027-01-01
 
+- **Recover a fixed Claude account after a limit** (user). One selection
+  should carry the interrupted conversation through the retry countdown,
+  ownership and sharing prompts, then request continuation once. Require
+  proof of the cutoff in this pane and of the destination login and session.
+  Keep the existing manual mode. User input takes over, genuine questions
+  still wait and only a separate confirmation may stop background work.
+
 - **Resume by account** (user). New session starts the Resume list on
   All accounts for the selected folder. Include authorized profiles even
   without an open pane. Separate the account filter from the launch

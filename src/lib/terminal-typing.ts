@@ -1,3 +1,5 @@
+import { isFocusReport } from './focus-report'
+
 /**
  * Classifies one `onData` payload from xterm — one piece of genuine user
  * input — so the War Room nudge guard can tell "mid-line" from "line
@@ -38,6 +40,34 @@ export function isTerminalQueryReply(data: string): boolean {
     /^\x1b\](?:1[012]|4;\d+);rgb:[\da-f]{4}\/[\da-f]{4}\/[\da-f]{4}\x1b\\$/i.test(data) ||
     // DECRQSS status string replies.
     /^\x1bP(?:0\$r|1\$r(?:[01]"q|61;1"p|\d+;\d+r|0m|[1-6] q))\x1b\\$/.test(data)
+}
+
+export type TerminalDataKind = 'input' | 'reply' | 'unknown-report'
+
+/**
+ * xterm sends both protocol replies and real input to onData. Even an exact
+ * report can be a paste or an F-key. Its public event drops wasUserInput,
+ * but CoreService emits onUserInput synchronously before those payloads.
+ * The private hook is optional. If absent we never exempt a payload from
+ * the automation guard. Both listeners live and die with this terminal.
+ */
+export function observeTerminalInput(
+  terminal: { onData: (handler: (data: string) => void) => void },
+  receive: (data: string, kind: TerminalDataKind) => void
+): void {
+  const { _core } = terminal as { _core?: { coreService?: { onUserInput?: (fn: () => void) => void } } }
+  const service = _core?.coreService
+  let supported = false
+  let user = false
+  if (typeof service?.onUserInput === 'function') {
+    service.onUserInput(() => { user = true })
+    supported = true
+  }
+  terminal.onData(data => {
+    const report = !user && (isFocusReport(data) || isTerminalQueryReply(data))
+    user = false
+    receive(data, !report ? 'input' : supported ? 'reply' : 'unknown-report')
+  })
 }
 
 export function classifyInput(data: string): InputKind {

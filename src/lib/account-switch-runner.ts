@@ -52,6 +52,8 @@ export interface SwitchDeps {
   /** Pool switch off an account that hit its hard limit or is blocked
    *  (`waiveHolds`). Absent = never. */
   limited?: (p: PendingSwitch) => boolean
+  /** Authenticated cutoff of this exact fixed pane, never a sibling's block. */
+  interrupted?: (p: PendingSwitch) => boolean
   /** The limited bound released a hold this check (`hold` = what the raw
    *  snapshot would still have held on). Called only then, so it is cheap. */
   boundWaived?: (p: PendingSwitch, hold: SwitchHold) => void
@@ -66,8 +68,8 @@ export type SwitchOutcome =
   /** Cancelled or replaced while this attempt ran; nothing was applied. */
   | { kind: 'stale' }
 
-function poolProbe(p: PendingSwitch, deps: SwitchDeps) {
-  return p.source === 'pool' || p.joinPoolId !== undefined ? deps.background : undefined
+function needsProbe(p: PendingSwitch, deps: SwitchDeps) {
+  return p.source === 'pool' || p.joinPoolId !== undefined || !!p.backgroundRevision || !!deps.interrupted?.(p)
 }
 
 function gate(p: PendingSwitch, deps: SwitchDeps): SwitchOutcome | null {
@@ -75,7 +77,7 @@ function gate(p: PendingSwitch, deps: SwitchDeps): SwitchOutcome | null {
   const reason = invalidates(p, deps.pane(p.terminalId))
   if (reason !== null) return { kind: 'dropped', reason }
   if (deps.bindingValid && !deps.bindingValid(p)) return { kind: 'dropped', reason: 'target-unavailable' }
-  if (p.remote && !p.remote.authorized()) return { kind: 'dropped', reason: 'target-unavailable' }
+  if (p.remote && !p.remote.authorized()) return { kind: 'dropped', reason: 'remote-authorization-lost' }
   if ((p.source === 'pool' || p.joinPoolId !== undefined) && deps.targetOk !== undefined) {
     const result = deps.targetOk(p)
     if (result !== true) return { kind: 'dropped', reason: result || 'target-unavailable' }
@@ -89,7 +91,16 @@ function gate(p: PendingSwitch, deps: SwitchDeps): SwitchOutcome | null {
   // another hold or the requirement that the pane is mounted.
   const allowed = p.source === 'user' && p.remote?.allowHold
   // Pool probes include the hook balance alongside live evidence.
-  const raw = poolProbe(p, deps) ? { ...snapshot, subagents: 0 } : snapshot
+  const raw = needsProbe(p, deps) && deps.background ? { ...snapshot, subagents: 0 } : snapshot
+  // Claude can keep the detector busy while its retry timer is running.
+  // Recheck the live empty field and native work on every pass, including
+  // right before publishing. Never send Esc to the old process.
+  if (raw !== snapshot && deps.interrupted?.(p) &&
+      raw.retry && raw.liveComposer && !raw.dialog && !raw.draft &&
+      (raw.agentState === 'working' || raw.agentState === 'blocked')) {
+    raw.agentState = 'idle'
+    raw.agentSinceMs = 0
+  }
   const approved = allowed === 'subagents' ? { ...raw, subagents: 0 }
     : allowed === 'draft' ? { ...raw, draft: false } : raw
   const waitedMs = now - p.queuedAt
@@ -108,12 +119,14 @@ export async function runSwitch(p: PendingSwitch, deps: SwitchDeps): Promise<Swi
   const before = gate(p, deps)
   if (before !== null) return before
   const revision = deps.revision?.(p.terminalId)
+  const interrupted = deps.interrupted?.(p)
   let revoked: SwitchOutcome | undefined
   const canCommit = (): boolean => {
-    revoked = gate(p, deps) ?? (deps.revision?.(p.terminalId) !== revision ? { kind: 'held', hold: 'settling' } : undefined)
+    revoked = gate(p, deps) ?? (deps.revision?.(p.terminalId) !== revision || deps.interrupted?.(p) !== interrupted
+      ? { kind: 'held', hold: 'settling' } : undefined)
     return !revoked
   }
-  const probe = poolProbe(p, deps)
+  const probe = needsProbe(p, deps) ? deps.background : undefined
   const checkBackground = probe && (async () => {
     let active: string | null
     try { active = await probe(p) } catch { active = null }
@@ -138,7 +151,7 @@ export async function runSwitch(p: PendingSwitch, deps: SwitchDeps): Promise<Swi
   const after = gate(p, deps)
   if (after !== null) return after
   if (!carried && !deps.unused?.(p)) return { kind: 'failed', error: 'Conversation unavailable. The pane was left unchanged.' }
-  if (deps.revision?.(p.terminalId) !== revision) return { kind: 'held', hold: 'settling' }
+  if (deps.revision?.(p.terminalId) !== revision || deps.interrupted?.(p) !== interrupted) return { kind: 'held', hold: 'settling' }
   deps.apply(p, carried)
   return carried ? { kind: 'switched' } : { kind: 'switched', fresh: true }
 }

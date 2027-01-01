@@ -222,6 +222,10 @@ export function registerAccounts(mobile) {
     const picker = page.getByRole('dialog', { name: 'Claude Code accounts' })
     for (const [state, text] of [
       [{ canSwitch: false, problem: 'unverified' }, /Send a message in this chat, then choose/],
+      [{ canSwitch: true, recovery: 'restarting' }, 'Restarting Claude'],
+      [{ canSwitch: true, recovery: 'copying' }, 'Copying conversation'],
+      [{ canSwitch: true, recovery: 'resuming' }, 'Resuming interrupted work'],
+      [{ canSwitch: true, recovery: 'attention' }, 'Check the conversation before continuing'],
       [{ canSwitch: true, failed: true, problem: 'conversation' }, /^Switch failed\. The saved conversation does not match/],
       [{ canSwitch: true, failed: true, problem: 'from-a-newer-pc' }, 'Switch failed. Check your PC.'],
       [{ canSwitch: false }, /requires a live conversation/],

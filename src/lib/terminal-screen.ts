@@ -27,6 +27,7 @@ export function readRemoteScreen(term: Pick<Terminal, 'cols' | 'rows' | 'buffer'
   return {
     rows: Array.from({ length: rows }, (_, i) => visibleLineText(lineAt(i), cols)),
     cols, cursor: buffer.cursorY, choice,
+    wrapped: i => lineAt(i)?.isWrapped === true,
     activeTab: i => {
       const line = lineAt(i)
       if (!line) return

@@ -118,6 +118,43 @@ it.each([true, false])('recognizes a verified login and warning across widths wi
   }
 })
 
+const accountWarning = 'Continuing this conversation in a new account shares its history, including the files that Claude read, with that account.'
+const adminWarning = accountWarning + " Its organization's admins may be able to read it."
+
+it.each([accountWarning, adminWarning])('reads both exact warnings with word and hard wraps at widths 20–140 (%s)', warning => {
+  const target = 'worker@example.test'
+  for (let width = 20; width <= 140; width++) {
+    for (const fold of [wrap, (s: string, n: number) => s.match(new RegExp('.{1,' + n + '}', 'gu'))!.join('\r\n')]) {
+      const render = (rows: string[]) => rows.map(row => fold(row, width)).join('\r\n\r\n')
+      const owner = render(['This session belongs to another account', 'Started as    another account',
+        'Logged in as  ' + target, 'Exit Claude Code', 'Change login', '❯ Copy to ' + target + ' and continue',
+        'enter to confirm · esc to exit'])
+      expect(readOwnershipDialog(owner), 'copy at ' + width).toEqual({ selected: 2, target })
+      const share = (message: string) => render(['Copy this session to ' + target + '?', message,
+        'Continue', '❯ Go Back', 'enter to confirm · esc to cancel'])
+      expect(readShareConsent(share(warning), target), 'consent at ' + width).toMatchObject({ selected: 1, target })
+      expect(readShareConsent(share(warning.replace('read,', 'sent,')), target)).toBeNull()
+      expect(readShareConsent(share(warning) + '\n❯ draft', target)).toBeNull()
+    }
+  }
+})
+
+it('requires a bare login and the complete sharing text for the shorter warning', () => {
+  const screen = (label: string, warning: string) => ['Copy this session to ' + label + '?', warning,
+    'Continue', '❯ Go Back', 'enter to confirm · esc to cancel'].join('\n')
+  const email = 'worker@example.test'
+  expect(readShareConsent(screen(email, accountWarning))).toMatchObject({ target: email, selected: 1 })
+  for (const label of [email + ' (Org)', 'worker', 'work er@example.test', 'a@b@c', email + '\nOther option']) {
+    expect(readShareConsent(screen(label, accountWarning))).toBeNull()
+  }
+  for (const warning of [accountWarning + ' Its', accountWarning + ' More', accountWarning.replace('Claude', 'Clau de'),
+    accountWarning.replace('Claude', 'Clau \nde'),
+    accountWarning.replace('that account', 'that  account'), adminWarning.replace('admins', 'others')]) {
+    expect(readShareConsent(screen(email, warning))).toBeNull()
+  }
+  expect(readShareConsent(screen('worker@ \nexample.test', accountWarning), email)).toBeNull()
+})
+
 it('reads only the live xterm cells after cursor movement, styling and screen clear', async () => {
   const term = new Terminal({ allowProposedApi: true, cols: 72, rows: 24 })
   const draw = async (frame: string) => {
@@ -128,6 +165,9 @@ it('reads only the live xterm cells after cursor movement, styling and screen cl
   try {
     expect(readOwnershipDialog(await draw(screen(2)))).toEqual({ selected: 2, target: 'work@example.test (Example Org)' })
     expect(readShareConsent(await draw(consent(1)))).toEqual({ selected: 1, target: 'work@example.test (Example Org)' })
+    const pad = (s: string) => s.replace(/(account|Code|login|Continue|Go Back|continue|read it\.)$/gm, '$1  ')
+    expect(readOwnershipDialog(await draw(pad(screen(2))))?.selected).toBe(2)
+    expect(readShareConsent(await draw(pad(consent(1))))?.selected).toBe(1)
     expect(readShareConsent(await draw('❯ draft'))).toBeNull()
   } finally { term.dispose() }
 })

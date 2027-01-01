@@ -68,7 +68,7 @@ export function clearPeerCatalogs({ keepSavedChats = false } = {}) {
   treeReads.length = 0
   clearUploads()
   clearRecent()
-  clearLaunch()
+  clearLaunch({ keepPicks: keepSavedChats })
   if (!keepSavedChats) clearPools()
   clearTitles()
   clearCli()
@@ -555,7 +555,9 @@ function bindImage(target: Target, tid: string, messages: Message[]) {
 }
 
 export type Cursor = { version?: string; media?: string; image?: string }
-export async function execute(q: Request, active: () => boolean, cursor?: Cursor, watched?: Request): Promise<Response> {
+export async function execute(
+  q: Request, active: () => boolean, cursor?: Cursor, watched?: Request, paired: () => boolean = active,
+): Promise<Response> {
   const { id, op, workspaceId, paneId, generation, text } = q
   if (!active() || typeof id !== 'string' || id.length > 80) fail()
   if (q.forSplit !== undefined || q.resumeQuery !== undefined) {
@@ -900,8 +902,13 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
     if (getTerminalStatus(tid).kind !== 'running') fail()
     return { id, matches }
   }
-  if (changing) return (poolChange ? changePool : switchAccount)(
-    q, leaf, leaf.cwd ?? w.cwd, item.panes[index].account ?? fail(), guard, active)
+  if (changing) {
+    // The full live guard still applies until acceptance. Only an ordinary
+    // fixed pick can outlive a peer, on this exact pane and process.
+    const samePane = () => paired() && targets.get(tid)?.generation === generation && getTerminalSpawnId(tid) === spawn
+    return (poolChange ? changePool : switchAccount)(
+      q, leaf, leaf.cwd ?? w.cwd, item.panes[index].account ?? fail(), guard, active, samePane)
+  }
   if (['slash.send', 'menu.key', 'command.list'].includes(op) && q.agent !== agent) fail()
   if (formAction) {
     if (q.agent !== agent || q.action !== issued.action) throw new DeliveryError('view')

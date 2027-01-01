@@ -37,6 +37,7 @@ import {
 import { ClearWorktreeDialog, type DialogTarget } from '@/components/Workspace/ClearWorktreeDialog'
 import { getChangedFiles, branchUnmergedCount } from '@/tauri/git'
 import { usePendingSwitchStore } from '@/store/pending-switch-store'
+import { recoveryLabel } from '@/lib/recovery-label'
 import { switchLabel } from '@/lib/account-switch'
 import { cancelAccountSwitch, requestAccountSwitch, switchNowForced } from '@/components/TerminalPane/account-switch-runtime'
 import { classifyWorktree, clearWorktreeMenuLabel } from '@/lib/worktree-cleanup'
@@ -141,6 +142,7 @@ export function TerminalPane({
   // it there. A busy pane queues the switch (SWA-110,
   // `account-switch-runtime`); the header shows it until it has run.
   const pendingSwitch = usePendingSwitchStore((s) => s.byId[terminalId])
+  const recovery = usePendingSwitchStore((s) => s.recovery[terminalId])
   const switchHoldNow = usePendingSwitchStore((s) => s.hold[terminalId] ?? null)
   const switchError = usePendingSwitchStore((s) => s.error[terminalId])
   const switchAccounts = useAgentAccountsStore((s) => s.accounts)
@@ -474,6 +476,7 @@ export function TerminalPane({
             : 'Cannot join this pool. Check availability and any queued account switch.')
         }}
         pendingSwitch={pendingSwitchView}
+        recovery={recovery && recoveryLabel[recovery]}
         onCancelSwitch={() => cancelAccountSwitch(terminalId)}
         onSwitchNow={switchHoldNow === 'subagents' || switchHoldNow === 'draft' || switchHoldNow === 'typing' || switchHoldNow === 'background' ? () => switchNowForced(terminalId, switchHoldNow, pendingSwitch) : undefined}
         switchNowLabel={switchHoldNow === 'background' ? 'Switch now (may stop commands and helpers)' :

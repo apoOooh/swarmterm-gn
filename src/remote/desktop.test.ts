@@ -12,6 +12,7 @@ const native = vi.hoisted(() => ({
   calls: [] as string[],
   log: [] as Record<string, unknown>[],
   prompt: vi.fn(),
+  pick: vi.fn(),
   inputLog: vi.fn(),
   before: vi.fn<(_value?: string) => Promise<void>>(),
   manage: vi.fn(),
@@ -50,7 +51,8 @@ vi.mock('@/tauri/opener', () => ({ openUrl: vi.fn() }))
 vi.mock('./api', () => ({
   noticeFor: vi.fn(),
   clearPeerCatalogs: vi.fn(),
-  execute: async (q: Request) => {
+  execute: async (q: Request, active: () => boolean, _cursor?: unknown, _watched?: Request, paired?: () => boolean) => {
+    if (q.op === 'account.switch') native.pick(active, paired)
     native.calls.push(q.op)
     if (/^(?:prompt|slash|menu|draft|agent)\.(?!status)/.test(q.op)) native.prompt()
     if (q.op === 'workspace.list')
@@ -193,6 +195,40 @@ test('peer resets retain saved chat identities only during retries of an existin
     expect(clearPeerCatalogs).toHaveBeenLastCalledWith({ keepSavedChats: false })
     FakeSocket.latest.message('joined')
     expect(clearPeerCatalogs).toHaveBeenLastCalledWith({ keepSavedChats: false })
+  } finally {
+    await disable()
+    vi.unstubAllGlobals()
+  }
+})
+
+test.each(['pause', 'revoke', 'disable', 'refusal'])('fixed pick authority survives peer reconnect and ends on %s', async end => {
+  vi.stubGlobal('WebSocket', FakeSocket)
+  try {
+    native.pick.mockClear()
+    const secret = random()
+    native.save = JSON.stringify({ id: random(), token: random(), secret })
+    await startRemote()
+    const ws = FakeSocket.latest
+    ws.message('online')
+    const link = await hello(ws, secret, secret)
+    await vi.waitFor(() => expect(ws.frames.length).toBe(2))
+    ws.message('data', await link.seal({ id: random(), op: 'account.switch' }))
+    await vi.waitFor(() => expect(ws.frames.length).toBe(3))
+    const [active, paired] = native.pick.mock.calls[0]
+    expect(active()).toBe(true)
+    expect(paired()).toBe(true)
+    ws.message('left')
+    expect(active()).toBe(false)
+    expect(paired()).toBe(true)
+    await hello(ws, secret, secret)
+    await vi.waitFor(() => expect(useRemote.getState().connected).toBe(true))
+    expect(active()).toBe(false)
+    expect(paired()).toBe(true)
+    if (end === 'pause') { disconnect(); resume() }
+    if (end === 'disable') await disable()
+    if (end === 'revoke') await revoke()
+    if (end === 'refusal') ws.message('revoked')
+    expect(paired()).toBe(false)
   } finally {
     await disable()
     vi.unstubAllGlobals()

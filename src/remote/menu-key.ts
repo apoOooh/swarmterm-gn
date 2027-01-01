@@ -1,4 +1,4 @@
-import { useTerminalTypingStore } from '@/store/terminal-typing-store'
+import { noteAutomationInput, useTerminalTypingStore } from '@/store/terminal-typing-store'
 import { random } from './channel'
 import { legacyCommit } from './questions'
 import { manualSelection, getRemoteQuestions, getRemoteInput, getRemoteScreen, getTerminalDraftInfo, getTerminalStatus } from '@/lib/terminal-registry'
@@ -82,6 +82,9 @@ export async function pressMenuKey(q: Request, { tid, spawn, generation, guard }
   const release = claim(tid)
   try {
     check()
+    // Let an authorized phone operator take over before async checks can
+    // race the next automatic key. Keep the menu's own view token intact.
+    noteAutomationInput(tid, 'phone-menu')
     await checkAlive(tid)
     await requireDrawn(tid)
     const before = check().view

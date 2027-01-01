@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ChevronDown, ChevronRight, Clock3, Pencil, Plus, Repeat, UserRound, X } from 'lucide-react'
 import { usageAge } from '../../src/lib/account-usage'
+import { recoveryLabel } from '../../src/lib/recovery-label'
 import { poolReasonText } from '../../src/lib/pool-reason'
 import {
   switchProblems, switchReasons, type LaunchAgent, type Pane, type PaneAccountState, type PoolRotate, type RemotePool,
@@ -86,7 +87,8 @@ export function PaneAccounts({ pane, options, busy, refresh, change, edit }: Pro
   const usage = current.usage
   const age = usage && usageAge(usage.at, Date.now())
   const pool = options.pools?.pools.find(row => row.id === view.pool)
-  const status = view.pending ? (view.pending.hold ? 'Queued · ' + switchReasons[view.pending.hold] : 'Queued') : view.failed ? 'Failed' : view.rotation?.status
+  const status = view.pending ? (view.pending.hold ? 'Queued · ' + switchReasons[view.pending.hold] : 'Queued')
+    : view.failed ? 'Failed' : view.recovery ? recoveryLabel[view.recovery] : view.rotation?.status
   return (
     <>
       {/* Keep the confirmation's return target focusable even when the
@@ -155,6 +157,7 @@ function AccountPicker({ trigger, close, options, view, busy, change, edit }: {
             onClick={() => change({ op: 'account.cancel', account: pending.id }, pending.name)}>Cancel switch</button>}
         </div>}
         {view.failed && <p role="status">Switch failed. {problem ?? 'Check your PC.'}</p>}
+        {view.recovery && <p role="status">{recoveryLabel[view.recovery]}</p>}
         {!view.canSwitch && !(view.failed && problem) && <p role="status">{problem ?? 'Switching requires a live conversation. Send a message in this chat first.'}</p>}
         {view.pooled && catalog && (
           <section className="pool-state" aria-label="Rotation">

@@ -915,14 +915,21 @@ Creation uses an open workspace as the folder source. The desktop resolves
 temporary account handles and checks the chosen profile or inherited setting
 before launch. The picker exposes display labels without login credentials.
 Account switches bind the running profile, task and pending change to the
-confirmation. The desktop scheduler rechecks the controller and profile
-catalog before copying and rebinding. Native transfer checks both named
-profile directories against the selection before copying. The default
+confirmation. An accepted ordinary fixed-account selection can wait in memory
+while the original phone stays connected. If that connection ends, the PC
+can honor the selection for up to five minutes from acceptance.
+The phone must fetch fresh account handles after reconnecting. The scheduler
+rechecks the pairing, pane, process, conversation, profiles and login identities
+before copying and rebinding. Pausing, changing or revoking access, cancelling
+or replacing the selection, and changes to either login invalidate it.
+Native transfer checks both named profile directories before copying. The default
 uses the desktop process environment. If the transcript is missing, the
 phone cannot restart the agent on the other account or force a switch.
 A separate confirmation can override a manual switch held for subagents
-or a PC draft. It binds the pending target and account revision and cannot
-bypass an active turn or an unanswered question.
+or a PC draft. A Claude pool move or verified limit can also offer confirmation
+for specific background jobs. Overrides require a live connection and bind
+the pending target, account revision and work shown. They cannot bypass
+an active turn or an unanswered question.
 A paired phone can create, edit and delete account pools, clear a reported
 limit and steer a pane's rotation. It sees pool names, account labels and
 availability under temporary handles, never profile ids. Joining, editing,
