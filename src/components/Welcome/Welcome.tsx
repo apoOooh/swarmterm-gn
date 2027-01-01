@@ -20,7 +20,7 @@ import { cn } from '@/lib/utils'
 import { getHomeDir } from '@/tauri/dialog'
 import { pickFolder } from '@/store/folder-picker-store'
 import { listWorktrees, createWorktree, ensureRepoWithCommit } from '@/tauri/git'
-import { listAgentSessions } from '@/tauri/sessions'
+import { listAgentSessions, verifyResumeSession } from '@/tauri/sessions'
 import { planWorktreeBranches, provisionWorktrees } from '@/lib/worktree-naming'
 import { folderName, VISIBLE_RECENT_ROWS } from '@/lib/recent-folders'
 import { useRecentsStore } from '@/store/recents-store'
@@ -30,6 +30,8 @@ import { visibleSlice, hiddenCount } from '@/lib/list-paging'
 import {
   mergeSessions,
   sessionKey,
+  openSessions,
+  openSessionKey,
   filterSessions,
   sessionTabCounts,
   SESSION_FILTER_TABS,
@@ -42,7 +44,6 @@ import { RecentsDialog } from './RecentsDialog'
 import { SessionRow } from './SessionRow'
 import { bindResumeTransfers, carryResumePanes, retargetResumePanes, type SessionTargets } from '@/lib/session-transfer'
 import { transferAgentSession } from '@/tauri/sessions'
-import { useNotificationCenterStore } from '@/store/notification-center-store'
 import { SessionsDialog } from './SessionsDialog'
 import { SavedWorkspaceCard } from './SavedWorkspaceCard'
 import { AgentCountEditor } from './AgentCountEditor'
@@ -97,6 +98,9 @@ export function Welcome(): ReactElement {
   const [workspaceName, setWorkspaceName] = useState('')
 
   const [sessions, setSessions] = useState<AgentSessionEntry[]>([])
+  const [scanState, setScanState] = useState<'idle' | 'loading' | 'error'>('idle')
+  const [scanRevision, refreshSessions] = useState(0)
+  const openPanes = openSessions(useAppStore(s => s.workspaces))
   const [tickedSessions, setTickedSessions] = useState<ReadonlySet<string>>(new Set())
   // "Open in" choice per ticked session (SWA-64); see lib/session-transfer.
   const [sessionTargets, setSessionTargets] = useState<SessionTargets>({})
@@ -250,11 +254,12 @@ export function Welcome(): ReactElement {
     }
   }, [trimmedFolder])
 
-  // Resume suggestions for the chosen folder. Fail-open: any error or a
-  // slow scan just means the section doesn't render — Create is never gated.
+  // Loading history never blocks starting a new session.
   useEffect(() => {
     setSessions([])
     setTickedSessions(new Set())
+    setSessionTargets({})
+    setScanState(trimmedFolder ? 'loading' : 'idle')
     // A filter chosen for one project is meaningless for the next — and so
     // is a dialog left open over the next folder's list.
     setSessionFilter('all')
@@ -265,24 +270,31 @@ export function Welcome(): ReactElement {
     // Wait until folder editing settles; obsolete timers never start native work.
     const timer = window.setTimeout(() => { void listAgentSessions(trimmedFolder)
       .then((entries) => {
-        if (!cancelled) setSessions(mergeSessions(entries, availability))
+        if (!cancelled) {
+          setSessions(mergeSessions(entries, availability))
+          setScanState('idle')
+        }
       })
       .catch(() => {
-        if (!cancelled) setSessions([])
+        if (!cancelled) setScanState('error')
       }) }, 250)
     return () => {
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [trimmedFolder, availability, accounts])
+  }, [trimmedFolder, availability, accounts, scanRevision])
 
   const browse = async (): Promise<void> => {
     const picked = await pickFolder(trimmedFolder)
     if (picked) setFolder(picked)
   }
 
-  const resumePanes = retargetResumePanes(sessions.filter((e) => tickedSessions.has(sessionKey(e))), sessionTargets, sessionKey)
-    .map((e) => ({ agentId: e.agentId, sessionId: e.sessionId, cwd: e.cwd, accountId: e.accountId, moved: 'fromAccountId' in e, fromAccountId: e.fromAccountId }))
+  const selected = sessions.filter(e => tickedSessions.has(sessionKey(e)))
+  const resumePanes = retargetResumePanes(selected, sessionTargets, sessionKey).map(e => ({
+    agentId: e.agentId, sessionId: e.sessionId, cwd: e.cwd, accountId: e.accountId,
+    moved: 'fromAccountId' in e && !e.sharedAccounts?.includes(e.accountId ?? null),
+    fromAccountId: e.fromAccountId
+  }))
   // Ticks are kept against the FULL sessions list (above) so a selection made
   // under one filter still counts once the user switches tabs.
   const tabCounts = sessionTabCounts(sessions)
@@ -290,6 +302,11 @@ export function Welcome(): ReactElement {
   const visibleSessions = visibleSlice(filteredSessions, false, VISIBLE_SESSION_ROWS)
 
   const toggleSession = (key: string): void => {
+    if (tickedSessions.has(key)) setSessionTargets(prev => {
+      const next = { ...prev }
+      delete next[key]
+      return next
+    })
     setTickedSessions((prev) => {
       const next = new Set(prev)
       if (next.has(key)) next.delete(key)
@@ -310,6 +327,28 @@ export function Welcome(): ReactElement {
     setIsSubmitting(true)
     setSubmitError(null)
     try {
+      const available = () => {
+        const open = openSessions(useAppStore.getState().workspaces)
+        const unique = new Set(selected.map(openSessionKey))
+        return selected.length === unique.size && selected.every(e => !open.has(openSessionKey(e)))
+      }
+      if (!available()) {
+        setSubmitError('A conversation is already open or selected twice. Choose only one copy.')
+        return
+      }
+      if (selected.some(e => e.ownerUnknown && sessionTargets[sessionKey(e)] === undefined)) {
+        setSubmitError('Choose an account for each selected session with an unknown owner.')
+        return
+      }
+      const verified = async () => {
+        const checks = await Promise.all(selected.map((e, i) => !e.revision ||
+          verifyResumeSession(trimmedFolder, e.agentId, e.sessionId,
+            resumePanes[i].moved ? e.accountId : resumePanes[i].accountId, e.revision).catch(() => false)))
+        if (checks.every(Boolean)) return true
+        setSubmitError('Session changed or unavailable. Refresh the session list and choose again.')
+        return false
+      }
+      if (selected.length && !await verified()) return
       // An explicit choice must survive the credential refresh and worktree
       // provisioning. Never silently launch on Default if the choice vanished.
       const chosen = agentIds.flatMap(agent => agent && accountSelections[agent] ? [accountSelections[agent]] : [])
@@ -317,17 +356,28 @@ export function Welcome(): ReactElement {
       let bindings: Awaited<ReturnType<typeof bindResumeTransfers>>
       try {
         bindings = await bindResumeTransfers(resumePanes, useAgentAccountsStore.getState)
+        resumePanes.forEach((pane, i) => {
+          const guard = bindings.get(pane)
+          if (guard) bindings.set(pane, { ...guard, revision: selected[i].revision, canCommit: () => available() && guard.canCommit() })
+        })
       } catch {
         setSubmitError('A session login changed or could not be verified. Check your account choices.')
         return
       }
-      const explicit = bindings.size > 0 || poolIds.length > 0 || chosen.some(s => s.mode === 'fixed' && s.accountId)
+      const explicit = bindings.size > 0 || poolIds.length > 0 || chosen.some(s => s.mode === 'fixed' && s.accountId) ||
+        resumePanes.some(pane => pane.accountId)
       const snapshot = () => JSON.stringify(poolIds.map(id => useAccountPoolStore.getState().pools.find(p => p.id === id)))
       const original = snapshot()
       const valid = () => {
+        if (!available()) {
+          setSubmitError('A selected conversation opened in another pane. Review your selection.')
+          return false
+        }
         if (!explicit) return true
         const current = useAgentAccountsStore.getState()
         if (!current.error && [...bindings.values()].every(g => g.canCommit()) && original === snapshot() && poolIds.every(id => pickPoolStart(id)) &&
+          resumePanes.every(p => !p.accountId || current.accounts.some(a => a.id === p.accountId &&
+            a.agentId === p.agentId && accounts.some(old => old.id === a.id && old.configDir === a.configDir))) &&
           chosen.every(s => s.mode !== 'fixed' || !s.accountId || current.accounts.some(a =>
             a.id === s.accountId && accounts.some(old => old.id === a.id && old.configDir === a.configDir)))) return true
         setSubmitError('A selected account or pool changed or is unavailable. Check your choices before creating the workspace.')
@@ -370,16 +420,15 @@ export function Welcome(): ReactElement {
       }
 
       if (!valid()) return
-      // Copy each session into its chosen subscription before the pane
-      // resumes it there. A failed copy keeps that pane on its original
-      // subscription (the conversation is never dropped) and says so.
+      // Never silently launch on a different account after a failed transfer.
       const { panes: panesToResume, failed } = await carryResumePanes(resumePanes, transferAgentSession, bindings)
       if (!valid()) return
-      // Welcome closes once the workspace exists, so report in the bell.
       if (failed.length > 0) {
-        useNotificationCenterStore.getState().add({ kind: 'backend', terminalId: '', title: `Some sessions stayed on their original subscription: ${failed.join('; ')}`, detail: '', at: Date.now() })
+        setSubmitError('Could not copy a session to the selected account. Review your choices and try again.')
+        return
       }
 
+      if (selected.length && (!await verified() || !valid())) return
       createWorkspace({
         cwd: trimmedFolder,
         terminalCount,
@@ -412,7 +461,7 @@ export function Welcome(): ReactElement {
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [trimmedFolder, terminalCount, counts, isolateWorktrees, isGitRepo, repoSubfolder, isSubmitting, tickedSessions, sessions, accounts, accountSelections]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [trimmedFolder, terminalCount, counts, isolateWorktrees, isGitRepo, repoSubfolder, isSubmitting, tickedSessions, sessions, sessionTargets, accounts, accountSelections]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Build caption: "4 panes · 2×2 · 2 AI agents · 2 Terminals"
   const aiCount = agentIds.filter((id) => id !== DEFAULT_TEMPLATE_ID).length
@@ -554,18 +603,25 @@ export function Welcome(): ReactElement {
               Sits last (after Recent) since it's per-folder and often empty;
               tabs filter the list by agent, ticks always count against the
               full unfiltered list. */}
-          {sessions.length > 0 && (
+          {trimmedFolder && (
             <div className="mt-5">
               <div className="mb-2 flex items-center justify-between">
                 <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
                   Resume sessions
                 </p>
+                <button type="button" className="text-xs text-muted-foreground hover:text-foreground"
+                  disabled={scanState === 'loading' || isSubmitting} onClick={() => refreshSessions(n => n + 1)}>
+                  Refresh sessions
+                </button>
                 {tickedSessions.size > 0 && (
                   <span className="shrink-0 text-xs text-muted-foreground">
                     {tickedSessions.size} selected
                   </span>
                 )}
               </div>
+              {scanState === 'loading' ? <p role="status" className="text-xs">Looking for sessions…</p>
+                : scanState === 'error' ? <p role="alert" className="text-xs">Could not load sessions. Try refreshing.</p>
+                : !sessions.length && <p className="text-xs text-muted-foreground">No sessions found for this folder.</p>}
               <div className="mb-2 flex flex-wrap gap-1">
                 {SESSION_FILTER_TABS.map((tab) => {
                   const count = tabCounts[tab] ?? 0
@@ -605,6 +661,7 @@ export function Welcome(): ReactElement {
                     <SessionRow
                       key={key}
                       session={s}
+                      terminalId={openPanes.get(openSessionKey(s))}
                       ticked={ticked}
                       disabled={!ticked && !canTickMore}
                       onToggle={() => toggleSession(key)}
@@ -614,13 +671,13 @@ export function Welcome(): ReactElement {
                   )
                 })}
               </div>
-              {hiddenCount(filteredSessions.length, false, VISIBLE_SESSION_ROWS) > 0 && (
+              {sessions.length > 0 && (
                 <button
                   type="button"
                   onClick={() => setSessionsDialogOpen(true)}
                   className="mx-auto mt-1 block text-xs text-muted-foreground hover:text-foreground"
                 >
-                  Show all ({filteredSessions.length})
+                  Search all sessions ({sessions.length}) · Filter by account
                 </button>
               )}
             </div>
@@ -781,6 +838,7 @@ export function Welcome(): ReactElement {
         open={sessionsDialogOpen}
         onClose={() => setSessionsDialogOpen(false)}
         sessions={sessions}
+        openPanes={openPanes}
         tickedKeys={tickedSessions}
         onToggle={toggleSession}
         targets={sessionTargets}

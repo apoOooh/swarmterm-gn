@@ -7,6 +7,7 @@ import {
   filterSessions,
   searchSessions,
   sessionKey,
+  openSessionKey,
   sessionTabCounts,
   SESSION_FILTER_TABS,
   type AgentSessionEntry,
@@ -21,6 +22,7 @@ interface SessionsDialogProps {
   open: boolean
   onClose: () => void
   sessions: AgentSessionEntry[]
+  openPanes: Map<string, string>
   tickedKeys: ReadonlySet<string>
   onToggle: (key: string) => void
   /** Chosen subscription per row (SWA-64), shared with the composer. */
@@ -44,6 +46,7 @@ export function SessionsDialog({
   open,
   onClose,
   sessions,
+  openPanes,
   tickedKeys,
   onToggle,
   targets,
@@ -81,7 +84,7 @@ export function SessionsDialog({
   if (!open) return null
 
   const counts = sessionTabCounts(sessions)
-  const visible = searchSessions(filterSessions(sessions, railFilter).filter(session => accountFilter === 'all' || (accountFilter === 'default' ? !session.accountId : session.accountId === accountFilter)), query)
+  const visible = searchSessions(filterSessions(sessions, railFilter, accountFilter), query)
 
   return (
     <div
@@ -110,7 +113,7 @@ export function SessionsDialog({
                 type="button"
                 aria-pressed={active}
                 disabled={empty}
-                onClick={() => setRailFilter(tab)}
+                onClick={() => { setRailFilter(tab); setAccountFilter('all') }}
                 className={cn(
                   'mb-0.5 flex w-full items-center justify-between rounded-md px-2 py-1 text-xs',
                   active
@@ -137,7 +140,7 @@ export function SessionsDialog({
         <div className="flex min-w-0 flex-1 flex-col">
           <select aria-label="Session account" value={accountFilter} onChange={event => setAccountFilter(event.target.value)} className="mx-3 mt-3 rounded border border-input bg-background p-1 text-xs">
             <option value="all">All accounts</option><option value="default">Default accounts</option>
-            {accounts.filter(account => railFilter === 'all' || account.agentId === railFilter).map(account => <option key={account.id} value={account.id}>{templateById(account.agentId).name} ? {account.name}</option>)}
+            {accounts.filter(account => railFilter === 'all' || account.agentId === railFilter).map(account => <option key={account.id} value={account.id}>{templateById(account.agentId).name} · {account.name}</option>)}
           </select>
           <div className="m-3 mb-2 flex items-center gap-2 rounded-md border border-input bg-background px-3 py-1.5 focus-within:ring-1 focus-within:ring-ring">
             <Search className="h-4 w-4 shrink-0 text-muted-foreground" />
@@ -164,6 +167,7 @@ export function SessionsDialog({
                   <SessionRow
                     key={key}
                     session={s}
+                    terminalId={openPanes.get(openSessionKey(s))}
                     ticked={ticked}
                     disabled={!ticked && !canTickMore}
                     onToggle={() => onToggle(key)}

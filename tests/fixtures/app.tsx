@@ -81,7 +81,8 @@ mockIPC(async (command, raw) => {
     if (args.entryId === 'filesystem' && (!args.directories.length || args.directories.some((path: string) => !files[path]?.dir))) throw new Error('Filesystem requires existing absolute directories')
     mcpWrites.push({ ...args }); configured[args.entryId] = 'configured'; return
   }
-  if (command === 'list_agent_sessions') { counters.sessionFolders.push(args.folder); return [] }
+  if (command === 'list_agent_sessions') { counters.sessionFolders.push(args.folder); return (window as any).fixture?.resumeRows ?? [] }
+  if (command === 'verify_resume_session') return args.revision === 'current'
   // Tests opt into a successful copy by naming a transcript.
   if (command === 'transfer_agent_session') {
     const { sessionId, fromAccountId, toAccountId } = args.request

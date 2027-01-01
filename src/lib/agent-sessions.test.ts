@@ -167,3 +167,14 @@ describe('sessionTabCounts', () => {
     })
   })
 })
+
+it('filters by every member of a shared store without hiding separate copies', () => {
+  const shared = entry({ sharedAccounts: [null, 'pro'], accountId: 'pro' })
+  const separate = entry({ accountId: 'work' })
+  const rows = mergeSessions([shared, separate], {})
+  expect(filterSessions(rows, 'all')).toHaveLength(2)
+  expect(filterSessions(rows, 'all', 'default')).toEqual([shared])
+  expect(filterSessions(rows, 'claude-code', 'pro')).toEqual([shared])
+  expect(filterSessions(rows, 'all', 'work')).toEqual([separate])
+  expect(filterSessions(rows, 'codex', 'pro')).toEqual([])
+})
