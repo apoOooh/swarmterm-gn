@@ -66,17 +66,19 @@ function findLeaf(terminalId: string) {
 
 // A fixed pane has no rotation entry. Keep its authenticated cutoff separate
 // from the shared block: a sibling on the same account has no work to resume.
-const fixedLimits = new Map<string, { event: AgentLimitEvent; account: MemberId; until: number }>()
+const fixedLimits = new Map<string, { event: AgentLimitEvent; account: MemberId; until: number; pooled: boolean }>()
 // A delayed or repeated StopFailure can arrive after the next turn ended.
 const lastWorkAt = new Map<string, number>()
 
 function currentFixedLimit(id: string, now: number): boolean {
   const hit = fixedLimits.get(id)
   if (!hit) return false
-  const { event, account, until } = hit
+  const { event, account, until, pooled } = hit
   const leaf = findLeaf(id)
   const login = useAgentAccountsStore.getState().statuses[accountUsageKey('claude-code', account ?? undefined)]
-  return now < until && (useAccountPoolStore.getState().blocks[blockKey(account)] ?? 0) >= until &&
+  // Profiles outside all pools never get a shared block. Their own
+  // authenticated event still expires at its original reset.
+  return now < until && (!pooled || (useAccountPoolStore.getState().blocks[blockKey(account)] ?? 0) >= until) &&
     login?.state === 'connected' && login.identity === event.identity &&
     !!leaf && !leaf.unverifiedSession && (leaf.accountId ?? null) === account &&
     (leaf.sessionId ?? leaf.resumeSessionId) === event.sessionId && livePoolProcess(leaf, event.spawnId)
@@ -347,10 +349,22 @@ export function tickPoolRotations(): void {
 
 function onSwitchOutcome(p: PendingSwitch, outcome: SwitchOutcome): void {
   const store = usePoolRotationStore.getState()
-  const r = store.get(p.terminalId)
-  if (r === undefined || r.phase !== 'waiting-idle') return
   const now = Date.now()
   const from: MemberId = p.from ?? null
+  if (p.joinPoolId) {
+    // A provisional join has no rotation entry while its source is outside
+    // the pool. Adopt only a proven cutoff, after the transfer gates passed.
+    const hit = fixedLimits.get(p.terminalId)
+    if (!hit || outcome.kind !== 'switched' || outcome.fresh || !currentFixedLimit(p.terminalId, now) ||
+        hit.account !== from || hit.event.identity !== p.binding?.fromIdentity ||
+        hit.event.sessionId !== p.sessionId || hit.event.spawnId !== p.spawnId) return
+    fixedLimits.delete(p.terminalId)
+    const joining = store.ensure(p.terminalId, p.joinPoolId, from, now)
+    if (joining.phase !== 'idle' || joining.paused || joining.suppressedFor === from) return
+    store.setPhase(p.terminalId, 'waiting-idle', { trigger: 'hard-limit', target: p.to ?? null, handoffs: 'none' })
+  }
+  const r = store.get(p.terminalId)
+  if (r === undefined || r.phase !== 'waiting-idle') return
   switch (outcome.kind) {
     case 'held':
     case 'stale':
@@ -370,7 +384,7 @@ function onSwitchOutcome(p: PendingSwitch, outcome: SwitchOutcome): void {
         targetIdentity: p.binding?.toIdentity,
         sessionId: p.sessionId,
         spawnId: undefined,
-        leftAccounts: [...r.leftAccounts.filter((m) => m !== from), from]
+        leftAccounts: p.joinPoolId ? r.leftAccounts : [...r.leftAccounts.filter((m) => m !== from), from]
       })
       return
     case 'dropped':
@@ -468,9 +482,9 @@ function onLimit(e: AgentLimitEvent, active?: () => boolean): 'pending' | void {
   // same reset as the "blocked" cycle other ticks derive from it (one key).
   const blockedUntil = pooled && existing !== undefined && existing > until ? existing : until
   if ((lastWorkAt.get(e.terminalId) ?? 0) > e.atMs) return
-  if (pooled && !leaf.poolId && !leaf.unverifiedSession) {
+  if (!leaf.unverifiedSession && (!leaf.poolId || usePendingSwitchStore.getState().byId[e.terminalId]?.joinPoolId === leaf.poolId)) {
     const previous = fixedLimits.get(e.terminalId)
-    if (!previous || previous.event.atMs < e.atMs) fixedLimits.set(e.terminalId, { event: e, account, until })
+    if (!previous || previous.event.atMs < e.atMs) fixedLimits.set(e.terminalId, { event: e, account, until, pooled })
     return
   }
   if (!pooled || !leaf.poolId || !poolById(leaf.poolId)?.members.includes(account)) return

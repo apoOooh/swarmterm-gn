@@ -311,6 +311,9 @@ function settle(p: PendingSwitch, outcome: SwitchOutcome): void {
   switch (outcome.kind) {
     case 'switched':
       store.drop(p.terminalId)
+      // Joining on another account is a user pick. Give the pool the
+      // same pre-respawn edge for a carried, interrupted conversation.
+      if (p.joinPoolId && !outcome.fresh) poolObserver?.(p, outcome)
       return
     case 'held':
       store.setHold(p.terminalId, outcome.hold)

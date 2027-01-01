@@ -661,6 +661,38 @@ describe('pool switch runtime', () => {
     expect(io.deliver.mock.calls[0][2]).toContain('Your previous turn was cut off')
   })
 
+  it.each(['outside', 'different pool', 'ordinary', 'resumed', 'expired', 'fresh'])(
+    'continues a carried provisional join only after its own fixed pane cutoff (%s)', async mode => {
+      useAppStore.getState().setPanePool(leaf().id, undefined)
+      rotations().drop(id())
+      const target = { ...pool, members: ['b'] }
+      useAccountPoolStore.setState({ pools: mode === 'different pool' ? [target, { ...pool, id: 'other' }] : [target] })
+      start()
+      if (mode !== 'ordinary') limit()
+      if (mode === 'different pool') useAccountPoolStore.setState({ blocks: { a: reset } })
+      else expect(io.setBlock).not.toHaveBeenCalled()
+      if (mode === 'expired') vi.setSystemTime(reset + 1)
+      if (mode === 'resumed') {
+        agent('working', NOW + 100)
+        agent('idle', NOW + 200)
+        vi.setSystemTime(NOW + 5_000)
+      }
+      if (mode === 'fresh') {
+        io.transfer.mockResolvedValueOnce(false)
+        noteSessionReported(id(), 'old', 's', true)
+      }
+      const join = useAppStore.getState().setPanePool(leaf().id, 'p')
+      expect(join).toEqual({ joined: true, switchTo: { accountId: 'b' } })
+      if (!join.joined || !join.switchTo) throw new Error('Expected to join on another account')
+      requestAccountSwitch(id(), join.switchTo.accountId, undefined, 'p')
+      await flush()
+      expect(leaf()).toMatchObject({ accountId: 'b', poolId: 'p' })
+      session()
+      agent('idle')
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(io.deliver).toHaveBeenCalledTimes(mode === 'outside' || mode === 'different pool' ? 1 : 0)
+    })
+
   it.each(['work', 'late event', 'session', 'spawn', 'login', 'expiry', 'cleared block', 'other pane'])(
     'does not forward a fixed pane cutoff after %s', async reason => {
       fixedLimit()
