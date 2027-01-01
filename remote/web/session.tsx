@@ -104,8 +104,7 @@ export function Session({ pc, leave, incoming }: { incoming?: { notice?: string;
   const [recent, browse] = useState<(Workspace & { destination?: Pane }) | 'expired'>()
   const [target, pick] = useState<string>()
   const [controls, showControls] = useState<HTMLButtonElement>()
-  // Undefined follows the first transcript automatically. False is an explicit Chat choice.
-  const [live, setLive] = useState<boolean>()
+  const [live, setLive] = useState(false)
   const seen = useMediaSeen()
   const directoryView = useDirectoryView()
   const [railHidden, setRailHidden] = useState(false)
@@ -160,7 +159,8 @@ export function Session({ pc, leave, incoming }: { incoming?: { notice?: string;
   const unsent = !!(draft || messages.active.quote || messages.active.files?.length || messages.previous.length || messages.waiting.length)
   useUnsaved(unsent || busy || !!pressing || !!pairingCode)
   const canChat = !!p && (p.history || (!w?.saved && supported(p.agent)))
-  const readLive = !canChat || (live ?? !p?.history)
+  // A fresh agent can show Chat while its first transcript is still pending.
+  const readLive = !canChat || live
   const revision = useRef(0)
   const watching = useRef<'chat' | 'live' | undefined>(undefined)
   const suspended = useRef(false)
@@ -283,15 +283,9 @@ export function Session({ pc, leave, incoming }: { incoming?: { notice?: string;
   }
   usePaneWatch(ref, ready, endpoint, !readLive && !p?.history ? 'pending' : readLive, revision, watching, notify)
 
-  function navigate(value?: string, output?: boolean, source?: 'history' | 'create') {
+  function navigate(value?: string, output = false, source?: 'history' | 'create') {
     const restoring = source === 'history'
     if (value === target && (live === output || !canChat)) return
-    // An automatic Chat view and an explicit Chat tap share a subscription.
-    // Clearing its content would leave no changed dependency to restart it.
-    if (value === target && (output ?? !p?.history) === readLive) {
-      if (restoring) setLive(output)
-      return
-    }
     const destination = findPane(rows, value)
     const generation = destination.p?.generation
     const key = readingKey(w, p)
@@ -363,7 +357,7 @@ export function Session({ pc, leave, incoming }: { incoming?: { notice?: string;
         notify('This chat is no longer available on the PC.')
         return
       }
-      route = { pc, target: workspace.id + '/' + pane.id, generation: pane.generation, live: !pane.history }
+      route = { pc, target: workspace.id + '/' + pane.id, generation: pane.generation }
       trail.visit(route, true)
     }
     if (route.recentId) {
@@ -663,7 +657,7 @@ export function Session({ pc, leave, incoming }: { incoming?: { notice?: string;
     // Restore the reader's place when Live output was opened from this chat.
     const prior = trail.previous
     if (prior && prior.pc === pc && prior.target === target && prior.generation === p?.generation &&
-      (prior.live === false || (prior.live === undefined && p?.history)) && !prior.branch && !prior.recent && !prior.media && trail.back()) return
+      !prior.live && !prior.branch && !prior.recent && !prior.media && trail.back()) return
     navigate(target, false)
   }
   function backToWorkspaces() {

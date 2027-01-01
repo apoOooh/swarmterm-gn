@@ -1,7 +1,7 @@
 import test, { after, before } from 'node:test'
 import assert from 'node:assert/strict'
 import { chromium, firefox, webkit } from '@playwright/test'
-import { phone, inventory, history } from './mobile-fixture.mjs'
+import { phone, inventory, history, pendingChat } from './mobile-fixture.mjs'
 
 import { registerAgentLinks } from './mobile-agent-links.mjs'
 import { registerAgents } from './mobile-agents.mjs'
@@ -351,7 +351,7 @@ mobile('wide navigation switches only the watched pane and locks switching durin
   await page.setViewportSize({ width: 1100, height: 740 })
   const client = duplicatePane(page, 'Client'), server = duplicatePane(page, 'Server')
   await client.click()
-  await page.getByText('12 passed').waitFor()
+  await pendingChat(f, 'other')
   assert.equal(await client.getAttribute('aria-current'), 'true')
   assert.equal(await page.getByLabel(/^Workspace actions for /).count(), 0)
   assert.equal(await page.getByRole('button', { name: /^Recent sessions for / }).count(), 0)
@@ -374,7 +374,7 @@ mobile('wide navigation switches only the watched pane and locks switching durin
   await f.push({ id: sent.id, note: 'Delivered to Server' })
   await page.getByText('Delivered to Server').waitFor()
   await client.click()
-  await page.getByText('12 passed').waitFor()
+  await pendingChat(f, 'other')
   assert.ok(await button(page, 'Show session controls').isVisible())
   await page.setViewportSize({ width: 390, height: 844 })
   await page.getByRole('searchbox').waitFor({ state: 'hidden' })
@@ -398,7 +398,7 @@ mobile('losing a workspace parks its draft without selecting a namesake pane', a
   assert.equal(await group(page, 'Server').count(), 0)
   assert.deepEqual(requests(f, 'watch').filter((q) => q.paneId).map((q) => q.paneId), ['api'])
   await duplicatePane(page, 'Client').click()
-  await page.getByText('12 passed').waitFor()
+  await pendingChat(f, 'other')
   assert.equal(await page.getByLabel('Message codex').inputValue(), '')
   assert.ok(f.requests.every((q) => q.op === 'watch'))
 }, { snapshot: multiWorkspace() })
@@ -619,6 +619,34 @@ function freshPane(id, agent) {
   return { id, agent, generation: 'start-' + id, name: 'Fresh pane', history: false, status: 'idle' }
 }
 
+mobile('new Codex session opens in Chat from a terminal and respects a later Live output choice', async f => {
+  const { page, snapshot } = f
+  await page.getByText('Console', { exact: true }).tap()
+  await page.getByText('12 passed').waitFor()
+  await button(page, 'Show session controls').tap()
+  assert.equal(await button(page, 'Chat').count(), 0)
+  await button(page, 'New session').tap()
+  await button(page, 'Codex').tap()
+  const pending = delay(f, 'session.create')
+  await button(page, 'Start session').tap()
+  const q = await pending()
+  const pane = freshPane('new', q.agent)
+  snapshot.workspaces[1].panes.push(pane)
+  await f.push({ id: q.id, created: { workspaceId: 'server', paneId: pane.id } })
+  await f.push(snapshot)
+  await pendingChat(f, pane.id)
+  assert.ok(await page.getByLabel('Message codex').isEditable())
+  await button(page, 'Show session controls').tap()
+  await button(page, 'Live output').tap()
+  await page.getByText('12 passed').waitFor()
+  Object.assign(pane, { history: true, name: 'History ready' })
+  await f.push(snapshot)
+  await page.getByText('History ready', { exact: true }).waitFor()
+  assert.ok(await page.getByText('12 passed').isVisible())
+  await button(page, 'Back to chat').tap()
+  await page.getByText('All tests passed.').waitFor()
+}, { snapshot: launchInventory() })
+
 mobile('new session and workspace stay reachable on narrow phones, with the keyboard and in the wide rail', async (f) => {
   const { page, snapshot } = f
   for (let i = 0; i < 12; i++) snapshot.workspaces.push({
@@ -790,7 +818,7 @@ mobile('new session uses the full workspace, skips parked panes and opens exactl
   await dialog.getByText('Renamed client').waitFor({ state: 'attached' })
   server.panes.unshift(freshPane('new', q.agent))
   await f.push(snapshot)
-  await page.getByText('12 passed').waitFor()
+  await pendingChat(f, 'new')
   await button(page, 'Show session controls').click()
   assert.equal(await page.locator('header .title small').innerText(), 'Server')
   assert.deepEqual(requests(f, 'watch').filter((q) => q.paneId).map((q) =>
@@ -833,7 +861,7 @@ mobile('new workspace requires an open source and accepts inventory before the r
   await f.push(snapshot)
   await dialog.locator('option[value="fresh"]').waitFor({ state: 'attached' })
   await f.push({ id: q.id, created: { workspaceId: 'fresh', paneId: 'first' } })
-  await page.getByText('12 passed').waitFor()
+  await pendingChat(f, 'first')
   await button(page, 'Show session controls').click()
   assert.equal(await page.locator('header .title small').innerText(), 'New project')
   assert.equal(requests(f, 'watch').at(-1).workspaceId, 'fresh')
@@ -1037,8 +1065,9 @@ mobile('generation change isolates drafts and late send acknowledgements', async
   f.beforeWatch = () => gate.promise
   await page.getByText('Other pane').click()
   await page.locator('textarea').fill('New pane draft')
+  f.snapshot.workspaces[0].panes[0].name = 'Launched'
   gate.resolve()
-  await page.getByText('12 passed').waitFor()
+  await page.getByText('Launched', { exact: true }).waitFor()
   assert.equal(await page.locator('textarea').inputValue(), 'New pane draft')
   f.snapshot = inventory('g3')
   f.content = (q, data) => q.generation === 'g3' ? {
@@ -1683,7 +1712,7 @@ mobile('duplicate and automatic names keep their full pane positions through fil
   await page.getByRole('searchbox').fill('codex')
   await server.getByRole('button', { name: /921df353.*Pane 5/ }).waitFor()
   await server.getByRole('button', { name: /Other pane.*Codex.*Pane 4/ }).tap()
-  await page.getByText('12 passed').waitFor()
+  await pendingChat(f, 'review')
   const watch = requests(f, 'watch').at(-1)
   assert.deepEqual([watch.workspaceId, watch.paneId, watch.generation], ['server', 'review', 'r1'])
 }, { snapshot: multiWorkspace() })
