@@ -257,7 +257,10 @@ function answerOwnership(terminalId: string, fromGeneration: number | undefined,
     copying: (spawnId) => copies.set(terminalId, { spawnId, from: sessionId, until: Date.now() + COPY_WAIT_MS }),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     now: Date.now
-  }).then((outcome) => devLog('account-switch.ownership', { terminalId, fromGeneration, ...outcome }))
+  }).then((outcome) => {
+    devLog('account-switch.ownership', { terminalId, fromGeneration, ...outcome })
+    poolLog(terminalId, 'ownership', { ...outcome })
+  })
     .finally(() => {
       if (observingOwner.get(terminalId) === observe) observingOwner.delete(terminalId)
     })

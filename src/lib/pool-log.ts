@@ -5,6 +5,8 @@
  * phases and durations only, and strings are cut short here as a guard.
  */
 export type PoolLogEvent = 'queued' | 'held' | 'switched' | 'dropped' | 'failed' | 'bound-reached' |
+  /** Post-switch copy dialog outcome, never the displayed recipient. */
+  'ownership' |
   /** The wrap-up notice: armed, handed to the agent (`via`), or never out. */
   'notice-armed' | 'notice-sent' | 'notice-undelivered' |
   /** Moved, but the pane is in another conversation: no continue prompt. */
