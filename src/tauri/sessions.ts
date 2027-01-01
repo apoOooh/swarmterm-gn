@@ -84,7 +84,7 @@ export const readAgentThread = (agentId: string, sessionId: string, accountId?: 
 /** Resolves false when the session has no transcript yet (nothing to copy). */
 export const transferAgentSession = (
   agentId: string, sessionId: string, fromAccountId: string | undefined,
-  toAccountId: string | undefined, approved?: TransferProfiles, cwd?: string, guard?: TransferGuard & { revision?: string }
+  toAccountId: string | undefined, approved?: TransferProfiles, cwd?: string, guard?: TransferGuard
 ): Promise<boolean> => {
   // Rust asks once after staging. A torn-down renderer, failed check or
   // missed reply must leave the destination unpublished.
