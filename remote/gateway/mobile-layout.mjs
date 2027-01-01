@@ -314,6 +314,13 @@ export function registerLayout(mobile) {
         await resize(page, width, 700)
         const buttons = header.getByRole('button')
         assert.equal(await buttons.count(), tasksAvailable ? 3 : 2)
+        if (tasksAvailable) {
+          const surface = el => {
+            const style = getComputedStyle(el)
+            return [style.backgroundColor, style.borderRadius, el.getBoundingClientRect().height]
+          }
+          assert.deepEqual(await button(header, 'Tasks').evaluate(surface), await settings.evaluate(surface))
+        }
         assert.ok(await header.evaluate(el => {
           const bounds = el.getBoundingClientRect()
           const title = el.querySelector('h2').getBoundingClientRect()
