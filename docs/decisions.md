@@ -5,6 +5,12 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
 ## 2027-01-01
 
+- **Resume by account** (user). New session starts the Resume list on
+  All accounts for the selected folder. Include authorized profiles even
+  without an open pane. Separate the account filter from the launch
+  account. Group shared histories, preserve distinct copies, prefer the
+  verified owner and ask when ownership is unclear. Offer to go to an
+  existing pane. Keep Resume here restricted to compatible histories.
 - **Rotation timing and running work** (user). Default to 85% used for
   five hours and 95% for the week. Preserve the existing five-hour setting
   on upgrade. Ignore a window for automatic rotation during the last
