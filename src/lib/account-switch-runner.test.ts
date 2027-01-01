@@ -43,6 +43,32 @@ function deps(over: Partial<SwitchDeps> = {}): SwitchDeps {
 }
 
 describe('pool background work', () => {
+  it('only relaxes a stale detector for a proven empty countdown with a live work check', async () => {
+    let interrupted = false
+    const snapshot: SwitchSnapshot = { ...idle, agentState: 'working', retry: true }
+    const d = deps({ snapshot: () => snapshot, interrupted: () => interrupted })
+    expect(await runSwitch(pending, d)).toMatchObject({ hold: 'agent-working' })
+    interrupted = true
+    expect(await runSwitch(pending, d)).toMatchObject({ hold: 'agent-working' })
+    d.background = async () => 'build'
+    expect(await runSwitch(pending, d)).toMatchObject({ hold: 'background' })
+    d.background = async () => ''
+    snapshot.dialog = true
+    expect(await runSwitch(pending, d)).toMatchObject({ hold: 'agent-blocked' })
+    snapshot.dialog = false
+    snapshot.draft = true
+    expect(await runSwitch(pending, d)).toMatchObject({ hold: 'agent-working' })
+    snapshot.draft = false
+    expect(await runSwitch(pending, d)).toEqual({ kind: 'switched' })
+    expect(d.transfer).toHaveBeenCalledOnce()
+  })
+
+  it('restarts verification if a limit arrives during a manual transfer', async () => {
+    let cutoff = false
+    const d = deps({ interrupted: () => cutoff, transfer: async () => { cutoff = true; return true } })
+    expect(await runSwitch(pending, d)).toMatchObject({ hold: 'settling' })
+    expect(d.apply).not.toHaveBeenCalled()
+  })
   const pool: PendingSwitch = { ...pending, source: 'pool', poolId: 'p', queuedAt: NOW - 2 * LIMITED_HOLD_MAX_MS }
 
   it('protects provisional joins but leaves explicit fixed picks alone', async () => {

@@ -43,6 +43,7 @@ interface PaneHeaderProps {
   onPoolChange?: (poolId?: string) => void
   /** SWA-110: a queued subscription switch — "Work → Private" and why it waits. */
   pendingSwitch?: { label: string; reason: string }
+  recovery?: string
   onCancelSwitch?: () => void
   /** Offered only while the switch waits for subagents (a lost SubagentStop would hold it 30 min). */
   onSwitchNow?: () => void
@@ -373,10 +374,10 @@ export function PaneHeader(props: PaneHeaderProps): React.ReactElement {
     const chip = poolView.chip
     // A queued switch shows on the button itself (SWA-110), so a pick on a
     // busy pane is visibly accepted instead of silently doing nothing.
-    const label = pending ? pending.label : poolAccountLabel(poolView.pool?.name, current)
+    const label = pending ? pending.label : props.recovery ?? poolAccountLabel(poolView.pool?.name, current)
     const title = pending
       ? `Subscription switch queued: ${pending.label}. ${pending.reason} Background shells the agent started end with the switch. Click to change or cancel.`
-      : error
+      : props.recovery ? current + ' · ' + props.recovery : error
         ? `Subscription not switched: ${error}`
         : `Subscription: ${current} — click to switch; the conversation moves with the pane`
     items.push({
@@ -397,7 +398,7 @@ export function PaneHeader(props: PaneHeaderProps): React.ReactElement {
                 error && !pending && 'border-destructive text-destructive'
               )}
               title={title}
-              aria-label={pending ? `Account: switch queued, ${pending.label}` : `Account: ${current}`}
+              aria-label={pending ? `Account: switch queued, ${pending.label}` : `Account: ${current}` + (props.recovery ? ' · ' + props.recovery : '')}
             >
               {label}
             </button>

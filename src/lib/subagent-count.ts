@@ -42,8 +42,9 @@ export function runningSubagents(e: SubagentEntry | undefined, generation: numbe
 
 /** Claude's live controls, never old output, draft text or the status
  *  line's cumulative "agents N" transcript statistic. Counts can wrap. */
-function liveJobs(screen: string): string[] {
-  if (!/^\s*❯(?:\s|$)/.test(promptBoxBody(screen))) return []
+function liveJobs(screen: string, retry?: boolean): string[] {
+  // Retry has already verified the box using xterm's real cell widths.
+  if (!retry && !/^\s*❯(?:\s|$)/.test(promptBoxBody(screen))) return []
   const footer = afterLastHorizontalRule(screen).replace(/\s/g, '').toLowerCase()
   return footer.match(/(?:←[1-9]\d*agents?|[1-9]\d*(?:shells?|background(?:commands?|tasks?)|agents?running))/g) ?? []
 }
@@ -52,11 +53,12 @@ function liveJobs(screen: string): string[] {
  *  a hard limit the hook can be orphaned, so only live evidence may keep
  *  holding indefinitely. A helper's shell can outlive its own stop. */
 export function poolBackgroundWork(input: {
+  retry?: boolean
   commands: string; agent?: SubagentEntry; generation?: number; now: number; limited: boolean; screen: string
 }): string {
   const { commands, agent, generation, now, limited, screen } = input
   const helpers = limited ? runningSubagents(agent, generation, now)
     : agent && agent.generation === generation && !agent.interrupted ? agent.count : 0
-  const live = liveJobs(screen)
+  const live = liveJobs(screen, input.retry)
   return commands || helpers || live.length ? JSON.stringify([commands, helpers, agent?.lastEdgeAt, live]) : ''
 }

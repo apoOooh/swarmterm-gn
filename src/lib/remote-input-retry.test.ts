@@ -5,6 +5,7 @@ import { claudeCodeManifest } from './agent-state/manifests/claude-code'
 import { claudeRetryFooter, promptBoxBody } from './agent-state/regions'
 import { beforeDialog, detectorMessageField, heldScreen, remoteInput, remoteMenu, type RemoteScreen } from './remote-input'
 import { readRemoteScreen } from './terminal-screen'
+import { poolBackgroundWork } from './subagent-count'
 
 const agent = 'claude-code'
 const banner = [
@@ -65,6 +66,8 @@ describe('Claude scheduled retry with background tasks', () => {
         await new Promise<void>(resolve => term.write(rows.join('\r\n') + '\x1b[2;3H', resolve))
         const screen = readRemoteScreen(term)
         expectRetry(screen)
+        expect(poolBackgroundWork({ screen: screen.rows.join('\n'), commands: '', now: 0,
+          limited: true, retry: remoteInput(agent, screen).retry })).toContain('4backgroundtasks')
         if (cols === 20) {
           expect(remoteInput(agent, { ...screen, wrapped: undefined }).retry).toBeUndefined()
         }

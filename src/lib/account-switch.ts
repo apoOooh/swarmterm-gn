@@ -101,6 +101,8 @@ export interface SwitchSnapshot {
   mounted: boolean
   /** Affirmative live evidence when considering a stale detector state. */
   liveComposer?: boolean
+  /** Empty message field with a verified Claude scheduled retry. */
+  retry?: boolean
   /** An active question or menu always wins over a stale idle signal. */
   dialog?: boolean
 }
