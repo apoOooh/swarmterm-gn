@@ -56,7 +56,7 @@
   height: 44px;
   padding: 0;
 }
-.pane-drawer .drawer-heading button.rs-open {
+.pane-drawer .drawer-heading button:is(.rs-open, .tasks-open) {
   background: var(--raised);
 }
 .pane-drawer {
