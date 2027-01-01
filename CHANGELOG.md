@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.37.13] - 2027-01-01
+
 - New session can find conversations across accounts in the selected
   folder, including profiles with no open pane. Filter by agent or
   account, choose the launch account, or go to a conversation already open.
