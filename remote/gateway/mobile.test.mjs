@@ -6,6 +6,7 @@ import { phone, inventory, history, pendingChat } from './mobile-fixture.mjs'
 import { registerAgentLinks } from './mobile-agent-links.mjs'
 import { registerAgents } from './mobile-agents.mjs'
 import { registerNavigation } from './mobile-navigation.mjs'
+import { registerResume } from './mobile-resume.mjs'
 import { registerAccounts } from './mobile-accounts.mjs'
 import { registerFiles } from './mobile-files.mjs'
 import { registerSlash } from './mobile-slash.mjs'
@@ -44,6 +45,7 @@ function mobile(name, run, options) {
 registerAgents(mobile)
 registerAgentLinks(mobile)
 registerNavigation(mobile)
+registerResume(mobile)
 registerAccounts(mobile)
 registerComposer(mobile)
 registerSlash(mobile)
@@ -737,7 +739,9 @@ mobile('resume in new pane restores keyboard focus after a refused split', async
   await button(page, 'New session in Server').tap()
   const dialog = page.getByRole('dialog', { name: 'New session' })
   await button(dialog, 'Resume existing').press('Enter')
+  await dialog.getByText(/up to four open profiles/).waitFor()
   await dialog.getByRole('button', { name: /Earlier project/ }).press('Enter')
+  assert.equal(requests(f, 'session.list')[0].resumeQuery, undefined)
   await button(dialog, 'Resume in new pane').press('Enter')
   await dialog.getByText('Session unavailable').waitFor()
   const focus = await button(dialog, 'Refresh').evaluate(el => el === document.activeElement ? 'Refresh'
