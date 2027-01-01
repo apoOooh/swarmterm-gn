@@ -35,8 +35,9 @@ export interface AccountPool {
   name: string
   provider: 'claude-code'
   members: (string | null)[]
-  /** Percent of either usage window at which a pane prepares to move. */
+  /** Independent thresholds for the five-hour and weekly windows. */
   threshold: number
+  weeklyThreshold?: number
   whenExhausted: 'resume' | 'notify'
 }
 export type SaveAccountPool = Omit<AccountPool, 'id' | 'threshold' | 'whenExhausted'> &
