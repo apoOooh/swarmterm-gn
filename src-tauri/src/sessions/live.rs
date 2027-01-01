@@ -49,6 +49,117 @@ fn agents(
     found
 }
 
+/// Match service launches only in their command position. An arbitrary
+/// build mentioning a service name, option or source path is still work.
+fn service(name: &str, cmd: &str) -> bool {
+    let args = if let Some(quoted) = cmd.trim_start().strip_prefix('"') {
+        quoted.split_once('"').map(|(_, rest)| rest)
+    } else {
+        cmd.split_once(char::is_whitespace).map(|(_, rest)| rest)
+    };
+    let mut args = args
+        .unwrap_or_default()
+        .split_ascii_whitespace()
+        .map(|s| s.trim_matches('"'));
+    match name {
+        "claude" => matches!(
+            args.next(),
+            Some("--ant-search-server" | "--claude-in-chrome-mcp" | "--chrome-native-host")
+        ),
+        "swarmterm" => matches!(args.next(), Some("--mcp-stdio" | "--statusline" | "--hook")),
+        "cmd" | "bash" | "sh" => {
+            let mut action = args.skip_while(|s| matches!(*s, "/d" | "/s" | "/c" | "-c"));
+            match action.next() {
+                Some("swarmterm" | "swarmterm.exe") => {
+                    matches!(
+                        action.next(),
+                        Some("--mcp-stdio" | "--statusline" | "--hook")
+                    ) && action.next().is_none()
+                }
+                Some("npx" | "npx.cmd" | "uvx") => {
+                    action
+                        .find(|s| !matches!(*s, "-y" | "--yes"))
+                        .is_some_and(|s| {
+                            let bin = s.rsplit('/').next().unwrap_or_default();
+                            let bin = bin.split('@').next().unwrap_or_default();
+                            s.starts_with("@modelcontextprotocol/server-")
+                                || bin == "mcp"
+                                || bin.starts_with("mcp-server")
+                                || bin.ends_with("-mcp")
+                        })
+                        && !cmd.contains(['&', '|', ';'])
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+/// Live shells, queued task runners and nested agents under this pane's
+/// Claude. Do not treat every child as work. MCP servers, language servers
+/// and UI helpers can live for the entire CLI session. Never send process
+/// names, command lines or the resulting IDs to the renderer.
+pub fn background_commands(
+    procs: &[ProcInfo],
+    root: u32,
+    started: impl Fn(u32) -> Option<u64>,
+    cmdline: impl Fn(u32) -> Option<String>,
+) -> Option<Vec<(u32, u64)>> {
+    let [(agent, birth)] = agents(procs, root, &started, &cmdline)[..] else {
+        return None;
+    };
+    let mut children = std::collections::HashMap::<u32, Vec<&ProcInfo>>::new();
+    for p in procs {
+        children.entry(p.parent).or_default().push(p);
+    }
+    let mut work = vec![];
+    let mut frontier = vec![(agent, birth)];
+    while let Some((parent, born)) = frontier.pop() {
+        for p in children.remove(&parent).unwrap_or_default() {
+            if p.pid == agent {
+                return None;
+            }
+            let exe = p.exe.to_ascii_lowercase();
+            let name = exe.strip_suffix(".exe").unwrap_or(&exe);
+            if matches!(name, "conhost" | "openconsole" | "rg") {
+                continue;
+            }
+            let child = started(p.pid)?;
+            if child < born {
+                continue;
+            }
+            if name == "swarmterm-task" {
+                work.push((p.pid, child));
+                continue;
+            }
+            let cmd = if matches!(name, "claude" | "swarmterm" | "cmd" | "bash" | "sh")
+                || is_script_host(name)
+            {
+                cmdline(p.pid).unwrap_or_default().to_ascii_lowercase()
+            } else {
+                String::new()
+            };
+            if service(name, &cmd) {
+                continue;
+            }
+            if matches!(
+                name,
+                "bash" | "sh" | "zsh" | "cmd" | "powershell" | "pwsh" | "wsl"
+            ) || process_is_agent(name, Some(&cmd), AGENT)
+            {
+                work.push((p.pid, child));
+                // The lifetime of the outer shell covers a build tree. Do
+                // not enumerate every short-lived compiler process within.
+                continue;
+            }
+            frontier.push((p.pid, child));
+        }
+    }
+    work.sort_unstable();
+    Some(work)
+}
+
 fn record(base: &Path, pid: u32, born: u64) -> Option<String> {
     let dir = base.join("sessions");
     let _guard = guard(&dir)?;
@@ -103,6 +214,58 @@ mod tests {
     fn read(procs: &[ProcInfo], base: &Path) -> Option<String> {
         // Every process starts at ten times its pid.
         session(procs, 10, base, |pid| Some(u64::from(pid) * 10), |_| None)
+    }
+
+    #[test]
+    fn background_commands_belong_to_one_live_claude_process() {
+        let mut pane = vec![
+            p(10, 1, "pwsh.exe"),
+            p(11, 10, "cmd.exe"),
+            p(12, 11, "claude.exe"),
+            p(7, 12, "bash.exe"), // stale parent pid
+            p(21, 12, "swarmterm.exe"),
+            p(22, 12, "node.exe"),
+            p(23, 12, "cmd.exe"),
+            p(24, 12, "claude.exe"),
+            p(25, 12, "rg.exe"),
+            p(26, 12, "bash.exe"),
+            p(27, 21, "pwsh.exe"), // MCP infrastructure
+            p(28, 12, "claude.exe"),
+            p(30, 1, "claude.exe"),
+            p(31, 30, "swarmterm-task.exe"),
+        ];
+        let probe = |rows: &[ProcInfo]| {
+            background_commands(
+                rows,
+                10,
+                |pid| Some(u64::from(pid)),
+                |pid| match pid {
+                    21 => Some("swarmterm --mcp-stdio".into()),
+                    23 => Some("cmd /c npx -y @example/mcp-server".into()),
+                    24 => Some("claude --claude-in-chrome-mcp".into()),
+                    26 => Some("bash -c swarmterm --statusline".into()),
+                    28 => Some(r#""C:\a b\claude.exe" --ant-search-server"#.into()),
+                    40 => Some("bash -c cargo test mcp-server -- --mcp-stdio".into()),
+                    41 => Some("bash -c cat docs/--statusline".into()),
+                    42 => Some("bash -c npx mcp-server && cargo test".into()),
+                    43 => Some("bash -c npx test-mcp-plugin".into()),
+                    _ => None,
+                },
+            )
+        };
+        assert_eq!(probe(&pane), Some(vec![]));
+        pane.extend((40..47).map(|id| p(id, 12, "BASH.EXE")));
+        let seven = probe(&pane).unwrap();
+        assert_eq!(seven.len(), 7);
+        pane.push(p(47, 22, "swarmterm-task.exe"));
+        pane.push(p(48, 12, "pwsh.exe"));
+        pane.push(p(49, 12, "claude.exe"));
+        assert_eq!(probe(&pane).unwrap().len(), 10);
+        pane.retain(|p| p.pid < 40 || p.pid == 47);
+        assert_eq!(probe(&pane), Some(vec![(47, 47)]));
+        pane.push(p(50, 10, "claude.exe"));
+        assert_eq!(probe(&pane), None);
+        assert_eq!(probe(&[]), None);
     }
 
     #[test]

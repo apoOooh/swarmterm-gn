@@ -1,5 +1,27 @@
 import { describe, expect, it } from 'vitest'
-import { SUBAGENT_STALE_MS, applySubagentEdge, runningSubagents, type SubagentEntry } from './subagent-count'
+import { SUBAGENT_STALE_MS, applySubagentEdge, poolBackgroundWork, runningSubagents, type SubagentEntry } from './subagent-count'
+
+describe('pool background work', () => {
+  const agent = { generation: 1, count: 1, lastEdgeAt: 0 }
+  const idle = { commands: '', generation: 1, limited: false, now: SUBAGENT_STALE_MS + 5, screen: '' }
+  it('keeps waiting at a threshold for a long helper but ignores stale counts at a hard limit', () => {
+    expect(poolBackgroundWork({ ...idle, agent })).toBeTruthy()
+    expect(poolBackgroundWork({ ...idle, agent, generation: 2 })).toBe('')
+    expect(poolBackgroundWork({ ...idle, agent, limited: true })).toBe('')
+    expect(poolBackgroundWork({ ...idle, agent, limited: true, now: 10 })).toBeTruthy()
+    expect(poolBackgroundWork({ ...idle, agent: { ...agent, interrupted: true }, limited: true, now: 10 })).toBe('')
+  })
+  it.each(['← 3 agents · ? for shortcuts', '⏵⏵ auto mode on · 1 shell · ↓ to manage', '7 backgrou\n nd commands', '1 agent running'])(
+    'protects current Claude footer activity after a limit or helper stop (%s)', footer => {
+      const screen = '──────────\n❯\u00a0\n──────────\n' + footer
+      expect(poolBackgroundWork({ ...idle, limited: true, screen })).toBeTruthy()
+    })
+  it('ignores transcript text, drafts, cumulative agent statistics and zero counts', () => {
+    const screen = '← 3 agents\n──────────\n❯ 7 background commands\n──────────\n← for agents · agents 3 (≈34k, ≈$1.23) · 0 shells'
+    expect(poolBackgroundWork({ ...idle, screen })).toBe('')
+    expect(poolBackgroundWork({ ...idle, screen: '7 background commands' })).toBe('')
+  })
+})
 
 describe('subagent count', () => {
   it('counts starts and stops of one pane generation', () => {

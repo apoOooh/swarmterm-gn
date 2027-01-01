@@ -47,7 +47,8 @@ const desktopPools = (page, name) => page.evaluate(async (name) => {
   const { layout } = useAppStore.getState().workspaces.find((w) => w.name === name)
   const { pools } = await listAccountPools()
   return {
-    pools: pools.map(({ id, name, members, threshold, whenExhausted }) => ({ id, name, members, threshold, whenExhausted })),
+    pools: pools.map(({ id, name, members, threshold, weeklyThreshold, whenExhausted }) =>
+      ({ id, name, members, threshold, weeklyThreshold, whenExhausted })),
     joined: layout.poolId ?? null, spawn: getTerminalSpawnId(layout.terminalId),
   }
 }, name)
@@ -59,7 +60,7 @@ async function checkPools(page, mobile, claude, step) {
   const bar = mobile.locator('.pane-account')
   const dialog = mobile.locator('dialog[open]:not(.session-sheet)')
   const closed = () => dialog.waitFor({ state: 'detached' })
-  const pool = { name: 'Offline pool', members: [null], threshold: 90, whenExhausted: 'resume' }
+  const pool = { name: 'Offline pool', members: [null], threshold: 85, weeklyThreshold: 95, whenExhausted: 'resume' }
 
   step('create an account pool from the phone in the native store')
   await button(mobile, 'Show session controls').click()
@@ -88,10 +89,11 @@ async function checkPools(page, mobile, claude, step) {
   await dialog.getByRole('heading', { name: 'Using Default in ' + pool.name, exact: true }).waitFor()
   await dialog.locator('.account-row[aria-current="true"]').getByText(pool.name, { exact: true }).waitFor()
   await button(dialog, 'Edit ' + pool.name).click()
-  await dialog.getByLabel('Move on at percent used').fill('75')
+  await dialog.getByLabel('5-hour threshold').fill('75')
+  await dialog.getByLabel('Weekly threshold').fill('87')
   await button(dialog, 'Save pool').click()
   await closed()
-  assert.deepEqual((await read()).pools, [{ id, ...pool, threshold: 75 }])
+  assert.deepEqual((await read()).pools, [{ id, ...pool, threshold: 75, weeklyThreshold: 87 }])
 
   step('leave the pool')
   await bar.click()

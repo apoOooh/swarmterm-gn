@@ -806,6 +806,61 @@ mod live_session_tests {
     }
 }
 
+fn live_claude_pane(
+    app: &AppHandle,
+    id: &str,
+    spawn_id: &str,
+) -> Option<(u32, Option<std::path::PathBuf>)> {
+    let state = app.state::<AppState>();
+    let terminals = state.terminals.lock().ok()?;
+    let t = terminals.get(id)?;
+    let pid = t.pid?;
+    (live_pane_matches(&t.spawn_id, t.agent_id.as_deref(), spawn_id)
+        && t.agent_root.matches(pid, &t.spawn_id, t.is_hosted()))
+    .then(|| (pid, t.profile_dir.clone()))
+}
+
+/// Empty when clear, opaque revision when busy, None on an uncertain
+/// snapshot. No lock is held during the process tree walk.
+#[tauri::command]
+pub async fn terminal_background_work(
+    webview: tauri::Webview,
+    app: AppHandle,
+    id: String,
+    spawn_id: String,
+) -> Result<Option<String>, String> {
+    files_main_only(&webview)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let before = live_claude_pane(&app, &id, &spawn_id)?;
+        #[cfg(windows)]
+        let started = crate::task_origins::creation;
+        #[cfg(not(windows))]
+        let started = |_: u32| None;
+        let commands = crate::sessions::live::background_commands(
+            &crate::agent_process::snapshot()?,
+            before.0,
+            started,
+            crate::agent_process::command_line,
+        )?;
+        #[cfg(windows)]
+        let tasks = crate::task_api::active_for_pane(&id, &spawn_id)?;
+        #[cfg(not(windows))]
+        let tasks = Vec::<String>::new();
+        if live_claude_pane(&app, &id, &spawn_id)? != before {
+            return None;
+        }
+        if commands.is_empty() && tasks.is_empty() {
+            return Some(String::new());
+        }
+        let mut revision = DefaultHasher::new();
+        (spawn_id, commands, tasks).hash(&mut revision);
+        Some(format!("{:016x}", revision.finish()))
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 /// The conversation the Claude Code in this pane has open, by its own live
 /// record (`sessions::live`). For a pane reattached after an app restart,
 /// whose launch metadata no longer proves it. `None` on any doubt, also when
@@ -819,18 +874,7 @@ pub async fn terminal_live_session(
     account_id: Option<String>,
 ) -> Result<Option<String>, String> {
     files_main_only(&webview)?;
-    let pane = move |app: &AppHandle| {
-        let state = app.state::<AppState>();
-        let terminals = state
-            .terminals
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let t = terminals.get(&id)?;
-        let pid = t.pid?;
-        (live_pane_matches(&t.spawn_id, t.agent_id.as_deref(), &spawn_id)
-            && t.agent_root.matches(pid, &t.spawn_id, t.is_hosted()))
-        .then(|| (pid, t.profile_dir.clone()))
-    };
+    let pane = move |app: &AppHandle| live_claude_pane(app, &id, &spawn_id);
     tauri::async_runtime::spawn_blocking(move || {
         let Some(before) = pane(&app) else {
             return Ok(None);
@@ -930,13 +974,95 @@ pub async fn list_agent_sessions(
     app: AppHandle,
     folder: String,
     account_id: Option<String>,
-) -> Vec<crate::sessions::SessionEntry> {
+) -> Vec<crate::remote_catalog::picker::DesktopEntry> {
     crate::sessions::list_all(
         folder,
         accounts_blocking(app).await.unwrap_or_default(),
         account_id,
     )
     .await
+}
+
+#[tauri::command]
+pub async fn list_resume_catalog(
+    webview: tauri::Webview,
+    folder: String,
+    profiles: Vec<crate::remote_catalog::picker::Profile>,
+    cursor: Option<String>,
+    remote: bool,
+) -> Result<crate::remote_catalog::picker::PageResult, String> {
+    files_main_only(&webview)?;
+    if remote {
+        webview
+            .state::<AppState>()
+            .admin_policy
+            .check(crate::policy::Lock::RemoteControl)?;
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let accounts = crate::accounts::list(webview.app_handle()).ok()?;
+        crate::remote_catalog::picker::list(&folder, profiles, cursor.as_deref(), &accounts)
+    })
+    .await
+    .ok()
+    .flatten()
+    .ok_or_else(|| "Session catalog unavailable".into())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ResumeTransfer {
+    account_id: Option<String>,
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn verify_resume_session(
+    webview: tauri::Webview,
+    folder: String,
+    agent_id: String,
+    session_id: String,
+    account_id: Option<String>,
+    revision: Option<String>,
+    history_id: Option<String>,
+    transfer: Option<ResumeTransfer>,
+    remote: bool,
+) -> Result<bool, String> {
+    use crate::remote_catalog::picker::{check, Proof};
+    files_main_only(&webview)?;
+    if remote {
+        webview
+            .state::<AppState>()
+            .admin_policy
+            .check(crate::policy::Lock::RemoteControl)?;
+    }
+    Ok(tauri::async_runtime::spawn_blocking(move || {
+        let Ok(accounts) = crate::accounts::list(webview.app_handle()) else {
+            return false;
+        };
+        let proof = match (&revision, &history_id, &transfer) {
+            (Some(rev), None, None) => Proof::Revision(rev),
+            (None, Some(digest), None) => Proof::Copy(digest),
+            (Some(rev), None, Some(to)) if !remote => {
+                Proof::Transfer(rev, to.account_id.as_deref())
+            }
+            _ => return false,
+        };
+        check(
+            &accounts,
+            &folder,
+            &agent_id,
+            &session_id,
+            crate::remote::pages::Request {
+                account: account_id.as_deref(),
+                ..Default::default()
+            },
+            proof,
+            remote,
+        )
+        .is_some()
+    })
+    .await
+    .unwrap_or(false))
 }
 
 #[tauri::command]
@@ -952,6 +1078,7 @@ pub async fn confirm_session_transfer(
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TransferRequest {
+    revision: Option<String>,
     joining: bool,
     expected_pool: Option<crate::account_pools::AccountPool>,
     from_identity: Option<String>,
@@ -977,6 +1104,7 @@ pub async fn transfer_agent_session(
     request: TransferRequest,
 ) -> Result<bool, String> {
     let TransferRequest {
+        revision,
         joining,
         expected_pool,
         from_identity,
@@ -990,6 +1118,11 @@ pub async fn transfer_agent_session(
         pool_id,
     } = request;
     files_main_only(&webview)?;
+    if revision.as_deref().is_some_and(|r| r.starts_with("full:")) {
+        state
+            .admin_policy
+            .check(crate::policy::Lock::RemoteControl)?;
+    }
     if pool_id.is_some() {
         crate::pool_wrapup::pool_allowed(&state.admin_policy)?;
     }
@@ -1042,6 +1175,26 @@ pub async fn transfer_agent_session(
             resolve()?
         };
         crate::sessions::share::transfer(&agent_id, &session_id, &bases.0, &bases.1, &cwd, || {
+            // Revalidate the exact source after staging. Native transfer
+            // checks its staged bytes against that source again at publish.
+            if let Some(revision) = &revision {
+                let profiles = crate::accounts::list(&app)?;
+                let proof = crate::remote_catalog::picker::Proof::Revision(revision);
+                let request = crate::remote::pages::Request {
+                    account: from_account_id.as_deref(),
+                    ..Default::default()
+                };
+                crate::remote_catalog::picker::check(
+                    &profiles,
+                    &cwd,
+                    &agent_id,
+                    &session_id,
+                    request,
+                    proof,
+                    revision.starts_with("full:"),
+                )
+                .ok_or("The conversation changed while preparing the transfer")?;
+            }
             // Do not hold the account store lock while waiting for the UI.
             crate::transfer_approval::request(|ticket| ready.send(ticket).is_ok())?;
             let lock = crate::accounts::STORE_LOCK
@@ -1122,6 +1275,7 @@ pub async fn remote_secret(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn remote_catalog(
     webview: tauri::Webview,
     folder: String,
@@ -1130,10 +1284,11 @@ pub async fn remote_catalog(
     session_id: Option<String>,
     before: Option<String>,
     detail: Option<String>,
+    revision: Option<String>,
 ) -> Result<crate::remote_catalog::Response, String> {
     files_main_only(&webview)?;
     crate::remote_catalog::query(
-        webview, folder, agent_id, account_id, session_id, before, detail,
+        webview, folder, agent_id, account_id, session_id, before, detail, revision,
     )
     .await
 }

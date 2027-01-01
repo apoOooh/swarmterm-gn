@@ -37,6 +37,11 @@ struct Record {
     origin_valid: bool,
 }
 impl Record {
+    fn active_for(&self, pane: &str, spawn: &str) -> bool {
+        self.owner.pane == pane
+            && self.owner.generation == spawn
+            && matches!(self.status, "starting" | "registered")
+    }
     fn done(&self) -> bool {
         !matches!(self.status, PENDING | "starting" | "registered")
     }
@@ -513,6 +518,18 @@ async fn execute(
     Err(())
 }
 
+/// Approved MCP tasks are launched by the app, outside the CLI process tree.
+pub(crate) fn active_for_pane(pane: &str, spawn: &str) -> Option<Vec<String>> {
+    Some(
+        ledger()
+            .ok()?
+            .iter()
+            .filter(|r| r.active_for(pane, spawn))
+            .map(|r| r.id.clone())
+            .collect(),
+    )
+}
+
 pub(crate) fn registered_owners(
     queue: &str,
 ) -> std::collections::HashMap<String, (String, String, u64)> {
@@ -573,6 +590,20 @@ mod tests {
             }),
         }
     }
+    #[test]
+    fn background_tasks_only_include_launched_work_in_the_same_pane_generation() {
+        let mut job = pending();
+        assert!(!job.active_for("p", "g"));
+        for state in ["starting", "registered"] {
+            job.status = state;
+            assert!(job.active_for("p", "g"));
+            assert!(!job.active_for("other", "g"));
+            assert!(!job.active_for("p", "old"));
+        }
+        job.finish("completed", Some(0));
+        assert!(!job.active_for("p", "g"));
+    }
+
     #[test]
     fn exact_decision_once() {
         let mut rows = [pending()];

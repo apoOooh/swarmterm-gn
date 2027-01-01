@@ -475,8 +475,9 @@ export function TerminalPane({
         }}
         pendingSwitch={pendingSwitchView}
         onCancelSwitch={() => cancelAccountSwitch(terminalId)}
-        onSwitchNow={switchHoldNow === 'subagents' || switchHoldNow === 'draft' || switchHoldNow === 'typing' ? () => switchNowForced(terminalId, switchHoldNow, pendingSwitch) : undefined}
-        switchNowLabel={switchHoldNow === 'subagents' ? 'Switch now (ends running subagents)' : 'Switch now (discards unsent text)'}
+        onSwitchNow={switchHoldNow === 'subagents' || switchHoldNow === 'draft' || switchHoldNow === 'typing' || switchHoldNow === 'background' ? () => switchNowForced(terminalId, switchHoldNow, pendingSwitch) : undefined}
+        switchNowLabel={switchHoldNow === 'background' ? 'Switch now (may stop commands and helpers)' :
+          switchHoldNow === 'subagents' ? 'Switch now (ends running subagents)' : 'Switch now (discards unsent text)'}
         switchError={switchError}
         onDismissSwitchError={() => usePendingSwitchStore.getState().dismissError(terminalId)}
         shellId={resolvedShellId}

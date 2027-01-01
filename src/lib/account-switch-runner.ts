@@ -16,6 +16,7 @@ import {
   LIMITED_HOLD_MAX_MS,
   switchHold,
   type DropReason,
+  type SourceDrop,
   type PaneFacts,
   type PendingSwitch,
   type TransferProfiles,
@@ -35,6 +36,9 @@ export interface SwitchDeps {
   bindingValid?: (p: PendingSwitch) => boolean
   /** Detect a whole intervening turn even when both endpoint snapshots are idle. */
   revision?: (terminalId: string) => number | string | undefined
+  /** Live commands and helpers in a Claude pool pane. Empty means clear,
+   *  null means the native check could not verify this generation. */
+  background?: (p: PendingSwitch) => Promise<string | null>
   transfer: (agentId: string, sessionId: string, from: string | undefined, to: string | undefined, approved?: TransferProfiles, cwd?: string, guard?: TransferGuard) => Promise<boolean>
   /** No transcript was found: does the session provably have no turn yet? Then
    *  there is nothing to carry and the pane may start fresh. Absent = never. */
@@ -44,7 +48,7 @@ export interface SwitchDeps {
   /** SWA-114: is a pool switch's target still usable? Asked in both gates,
    *  so a target that hit its limit during the copy is never applied.
    *  Absent = always (user picks are never second-guessed). */
-  targetOk?: (p: PendingSwitch) => boolean
+  targetOk?: (p: PendingSwitch) => boolean | SourceDrop
   /** Pool switch off an account that hit its hard limit or is blocked
    *  (`waiveHolds`). Absent = never. */
   limited?: (p: PendingSwitch) => boolean
@@ -56,11 +60,15 @@ export interface SwitchDeps {
 export type SwitchOutcome =
   /** `fresh`: there was no conversation yet, the pane started a new one. */
   | { kind: 'switched'; fresh?: true }
-  | { kind: 'held'; hold: SwitchHold }
+  | { kind: 'held'; hold: SwitchHold; backgroundRevision?: string }
   | { kind: 'dropped'; reason: DropReason }
   | { kind: 'failed'; error: string }
   /** Cancelled or replaced while this attempt ran; nothing was applied. */
   | { kind: 'stale' }
+
+function poolProbe(p: PendingSwitch, deps: SwitchDeps) {
+  return p.source === 'pool' || p.joinPoolId !== undefined ? deps.background : undefined
+}
 
 function gate(p: PendingSwitch, deps: SwitchDeps): SwitchOutcome | null {
   if (!deps.current(p)) return { kind: 'stale' }
@@ -68,7 +76,10 @@ function gate(p: PendingSwitch, deps: SwitchDeps): SwitchOutcome | null {
   if (reason !== null) return { kind: 'dropped', reason }
   if (deps.bindingValid && !deps.bindingValid(p)) return { kind: 'dropped', reason: 'target-unavailable' }
   if (p.remote && !p.remote.authorized()) return { kind: 'dropped', reason: 'target-unavailable' }
-  if ((p.source === 'pool' || p.joinPoolId !== undefined) && deps.targetOk !== undefined && !deps.targetOk(p)) return { kind: 'dropped', reason: 'target-unavailable' }
+  if ((p.source === 'pool' || p.joinPoolId !== undefined) && deps.targetOk !== undefined) {
+    const result = deps.targetOk(p)
+    if (result !== true) return { kind: 'dropped', reason: result || 'target-unavailable' }
+  }
   const now = deps.now()
   const limited = p.source === 'pool' && deps.limited !== undefined && deps.limited(p)
   const snapshot = deps.snapshot(p.terminalId)
@@ -77,15 +88,17 @@ function gate(p: PendingSwitch, deps: SwitchDeps): SwitchOutcome | null {
   // Consent to one specific loss never overrides typing, a new turn,
   // another hold or the requirement that the pane is mounted.
   const allowed = p.source === 'user' && p.remote?.allowHold
-  const raw = allowed === 'subagents' ? { ...snapshot, subagents: 0 }
-    : allowed === 'draft' ? { ...snapshot, draft: false } : snapshot
+  // Pool probes include the hook balance alongside live evidence.
+  const raw = poolProbe(p, deps) ? { ...snapshot, subagents: 0 } : snapshot
+  const approved = allowed === 'subagents' ? { ...raw, subagents: 0 }
+    : allowed === 'draft' ? { ...raw, draft: false } : raw
   const waitedMs = now - p.queuedAt
   const force = p.force?.valid() ? p.force.hold : undefined
-  const hold = switchHold(waiveHolds(raw, { force, limited, waitedMs }), now)
+  const hold = switchHold(waiveHolds(approved, { force, limited, waitedMs }), now)
   if (limited && waitedMs >= LIMITED_HOLD_MAX_MS && deps.boundWaived !== undefined) {
     // Did the bound change the verdict? Compare with the waiver minus the bound.
     // The callback names the released hold; another (a draft) may still hold.
-    const inBound = switchHold(waiveHolds(raw, { force, limited, waitedMs: 0 }), now)
+    const inBound = switchHold(waiveHolds(approved, { force, limited, waitedMs: 0 }), now)
     if (inBound !== null && inBound !== hold) deps.boundWaived(p, inBound)
   }
   return hold === null ? null : { kind: 'held', hold }
@@ -100,15 +113,28 @@ export async function runSwitch(p: PendingSwitch, deps: SwitchDeps): Promise<Swi
     revoked = gate(p, deps) ?? (deps.revision?.(p.terminalId) !== revision ? { kind: 'held', hold: 'settling' } : undefined)
     return !revoked
   }
+  const probe = poolProbe(p, deps)
+  const checkBackground = probe && (async () => {
+    let active: string | null
+    try { active = await probe(p) } catch { active = null }
+    if (!canCommit()) return false
+    if (active === null) revoked = { kind: 'held', hold: 'background-unknown' }
+    else if (active && !(p.backgroundRevision === active && p.backgroundApproval?.())) {
+      revoked = { kind: 'held', hold: 'background', backgroundRevision: active }
+    }
+    return !revoked
+  })
+  if (checkBackground && !await checkBackground()) return revoked!
   let carried: boolean
   try {
     carried = await deps.transfer(p.agentId, p.sessionId, p.from, p.to, p.remote?.profiles ?? p.binding?.profiles, p.cwd, {
-      poolId: p.joinPoolId ?? p.poolId, canCommit, joining: p.joinPoolId !== undefined, binding: p.binding,
+      poolId: p.joinPoolId ?? p.poolId, canCommit, checkBackground, joining: p.joinPoolId !== undefined, binding: p.binding,
     })
   } catch (error) {
     return revoked ?? { kind: 'failed', error: String(error) }
   }
   if (revoked) return revoked
+  if (checkBackground && !await checkBackground()) return revoked!
   const after = gate(p, deps)
   if (after !== null) return after
   if (!carried && !deps.unused?.(p)) return { kind: 'failed', error: 'Conversation unavailable. The pane was left unchanged.' }

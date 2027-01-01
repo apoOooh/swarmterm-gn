@@ -2,6 +2,39 @@
 
 ## [Unreleased]
 
+## [1.37.13] - 2027-01-01
+
+- New session can find conversations across accounts in the selected
+  folder, including profiles with no open pane. Filter by agent or
+  account, choose the launch account, or go to a conversation already open.
+- Resume finds Claude histories whose first message crosses the initial
+  scan boundary or whose first directory record names a subfolder.
+- Claude Code pool switches wait for detected background commands and
+  helpers. You can choose a manual switch if the work can stop.
+- Pools have separate five-hour and weekly thresholds, initially 85% and
+  95%. Existing pools keep their five-hour setting. A window that resets
+  within 20 minutes no longer triggers an automatic move.
+- Remote shows both usage windows and explains which one triggered a move.
+  Rotation logs distinguish a source reset from an unavailable destination.
+- Swarmterm now verifies Claude's copy and sharing prompts when they show
+  only the email address, including when it wraps onto another line.
+
+## [1.37.12] - 2027-01-01
+
+- Remote opens new Claude Code and Codex sessions in Chat before the first
+  message. If you choose Live output, it stays open when history arrives.
+- After a fixed Claude Code account hits its limit, you can join a pool
+  without pressing Esc to dismiss a recognized retry countdown. This works
+  whether or not the original account belongs to the pool.
+- In full-conversation mode, Swarmterm verifies the destination and answers
+  Claude Code's one-time copy and sharing prompts, even when account details
+  wrap or the pane changes size. A draft, an unrelated question or an
+  unverified destination still pauses the handoff.
+- Swarmterm asks Claude to resume the interrupted turn once, even if the
+  copy prompt appears only after the first message. Other idle sessions on
+  the same account stay idle. Restarting Swarmterm before joining the pool
+  clears the record of which fixed session was interrupted.
+
 ## [1.37.11] - 2026-12-31
 
 Changes since the last published release, 1.37.9, including local build 1.37.10.

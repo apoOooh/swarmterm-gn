@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import {
   SESSION_FILTER_TABS,
   filterSessions,
+  matchingTerminal,
+  openSessions,
   mergeSessions,
   searchSessions,
   sessionKey,
@@ -33,6 +35,20 @@ const entry = (over: Partial<AgentSessionEntry>): AgentSessionEntry => ({
   cwd: '/repo',
   updatedAtMs: 1000,
   ...over
+})
+
+it('only links a verified pane for the selected history while blocking conflicting launches', () => {
+  const row = entry({ accountId: 'work' })
+  const pane = { type: 'leaf', id: 'one', terminalId: 'pane', agentId: row.agentId,
+    sessionId: row.sessionId, accountId: 'pro' } as const
+  const open = openSessions([{ layout: pane } as import('@/store/app-store').Workspace])
+  expect(open.size).toBe(1)
+  expect(matchingTerminal(row, open)).toBeUndefined()
+  const shared = { ...row, sharedAccounts: ['work', 'pro'] }
+  expect(matchingTerminal(shared, open)).toBe('pane')
+  const uncertain = openSessions([{ layout: { ...pane, unverifiedSession: true } } as import('@/store/app-store').Workspace])
+  expect(uncertain.size).toBe(1)
+  expect(matchingTerminal(shared, uncertain)).toBeUndefined()
 })
 
 describe('mergeSessions', () => {
@@ -166,4 +182,15 @@ describe('sessionTabCounts', () => {
       qwen: 0
     })
   })
+})
+
+it('filters by every member of a shared store without hiding separate copies', () => {
+  const shared = entry({ sharedAccounts: [null, 'pro'], accountId: 'pro' })
+  const separate = entry({ accountId: 'work' })
+  const rows = mergeSessions([shared, separate], {})
+  expect(filterSessions(rows, 'all')).toHaveLength(2)
+  expect(filterSessions(rows, 'all', 'default')).toEqual([shared])
+  expect(filterSessions(rows, 'claude-code', 'pro')).toEqual([shared])
+  expect(filterSessions(rows, 'all', 'work')).toEqual([separate])
+  expect(filterSessions(rows, 'codex', 'pro')).toEqual([])
 })

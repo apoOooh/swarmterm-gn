@@ -82,6 +82,9 @@ for (const agentId of ['codex', 'claude-code']) test('boot phone reads a reattac
         },
       })
       await page.getByText('Remote access', { exact: true }).tap()
+      await page.getByText(/Chat history is not available yet/).waitFor()
+      await page.getByRole('button', { name: 'Show session controls', exact: true }).tap()
+      await page.getByRole('button', { name: 'Live output', exact: true }).tap()
       await page.getByText(agentId === 'codex' ? /95% context left/ : /for shortcuts/).first().waitFor()
       await page.getByLabel('Message ' + agentId).fill('hello')
       await page.getByRole('button', { name: 'Send', exact: true }).tap()

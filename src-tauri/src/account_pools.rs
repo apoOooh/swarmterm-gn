@@ -29,7 +29,12 @@ const MAX_BLOCK_AHEAD_MS: u64 = 8 * 24 * 60 * 60 * 1000;
 /// no migration.
 const PROVIDERS: &[&str] = &["claude-code"];
 const WHEN_EXHAUSTED: &[&str] = &["resume", "notify"];
-pub const DEFAULT_THRESHOLD: u8 = 90;
+pub const DEFAULT_THRESHOLD: u8 = 85;
+
+// Older stores only have 'threshold'. Keep that choice for five hours.
+fn default_weekly_threshold() -> u8 {
+    95
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -39,8 +44,10 @@ pub struct AccountPool {
     pub provider: String,
     /// Profile ids in rotation order; `None` = the agent's default profile.
     pub members: Vec<Option<String>>,
-    /// Percent of either usage window at which the pane prepares to move.
+    /// Percent of the five-hour window at which the pane prepares to move.
     pub threshold: u8,
+    #[serde(default = "default_weekly_threshold")]
+    pub weekly_threshold: u8,
     pub when_exhausted: String,
 }
 
@@ -62,6 +69,7 @@ pub struct PoolInput {
     pub provider: String,
     pub members: Vec<Option<String>>,
     pub threshold: Option<u8>,
+    pub weekly_threshold: Option<u8>,
     pub when_exhausted: Option<String>,
 }
 
@@ -90,6 +98,7 @@ fn valid_structure(pool: &AccountPool) -> bool {
         && PROVIDERS.contains(&pool.provider.as_str())
         && WHEN_EXHAUSTED.contains(&pool.when_exhausted.as_str())
         && (50..=99).contains(&pool.threshold)
+        && (50..=99).contains(&pool.weekly_threshold)
         && !name.is_empty()
         && name.chars().count() <= MAX_NAME
         && !pool.name.chars().any(char::is_control)
@@ -205,6 +214,10 @@ pub fn save_at(
             .threshold
             .or(existing.map(|i| store.pools[i].threshold))
             .unwrap_or(DEFAULT_THRESHOLD),
+        weekly_threshold: input
+            .weekly_threshold
+            .or(existing.map(|i| store.pools[i].weekly_threshold))
+            .unwrap_or_else(default_weekly_threshold),
         when_exhausted: input
             .when_exhausted
             .or_else(|| existing.map(|i| store.pools[i].when_exhausted.clone()))
@@ -560,6 +573,7 @@ mod tests {
             provider: "claude-code".into(),
             members,
             threshold: None,
+            weekly_threshold: None,
             when_exhausted: None,
         }
     }
@@ -573,6 +587,7 @@ mod tests {
             provider: "claude-code".into(),
             members: vec![None, target.clone()],
             threshold: 80,
+            weekly_threshold: 95,
             when_exhausted: "resume".into(),
         };
         let mut store = PoolStore {
@@ -612,11 +627,34 @@ mod tests {
         let members = vec![Some(b.id.clone()), None, Some(a.id.clone())];
         let pool = save_at(&path, &[a, b], input(members.clone()), NOW).unwrap();
         assert_eq!(pool.name, "Work");
-        assert_eq!(pool.threshold, 90);
+        assert_eq!((pool.threshold, pool.weekly_threshold), (85, 95));
         assert_eq!(pool.when_exhausted, "resume");
         let store = read(&path, NOW).unwrap();
         assert_eq!(store.pools, vec![pool]);
         assert_eq!(store.pools[0].members, members);
+    }
+
+    #[test]
+    fn existing_pools_keep_their_five_hour_threshold_and_gain_a_weekly_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        let legacy = serde_json::json!({ "pools": [{
+            "id": uuid::Uuid::new_v4().to_string(), "name": "Legacy", "members": [null],
+            "provider": "claude-code", "threshold": 71, "whenExhausted": "resume"
+        }] });
+        fs::write(&path, legacy.to_string()).unwrap();
+        let store = read(&path, NOW).unwrap();
+        let pool = &store.pools[0];
+        assert_eq!((pool.threshold, pool.weekly_threshold), (71, 95));
+        let mut change = input(vec![None]);
+        change.id = Some(pool.id.clone());
+        change.weekly_threshold = Some(88);
+        save_at(&path, &[], change, NOW).unwrap();
+        let mut rename = input(vec![None]);
+        rename.id = Some(pool.id.clone());
+        save_at(&path, &[], rename, NOW).unwrap();
+        let saved = &read(&path, NOW).unwrap().pools[0];
+        assert_eq!((saved.threshold, saved.weekly_threshold), (71, 88));
     }
 
     #[test]
@@ -637,6 +675,9 @@ mod tests {
         for threshold in [49, 100] {
             let mut bad = input(vec![None]);
             bad.threshold = Some(threshold);
+            assert!(save_at(&path, &profiles, bad, NOW).is_err());
+            let mut bad = input(vec![None]);
+            bad.weekly_threshold = Some(threshold);
             assert!(save_at(&path, &profiles, bad, NOW).is_err());
         }
         let mut bad = input(vec![None]);

@@ -17,7 +17,7 @@ import {
  * leave `fromGeneration`, pins the first new generation and its spawn id
  * (every key goes through `write_terminal_checked`, so a later respawn never
  * gets one), and stops for good when the generation changes again, the
- * dialog shows anything but the exact three options, or the user presses a
+ * dialog shows anything but a known copy menu, or the user presses a
  * key WHILE a dialog is open (they answer it themselves). Typing before the
  * dialog — the message that brings it up — does not count. One Enter per
  * dialog: "Copy to … and continue", then, for another organization only,
@@ -58,7 +58,7 @@ export const CONSENT_WAIT_MS = 15_000
 
 /** The dialogs in the order they come: "belongs to another account", then
  *  (other organization only) "Copy this session to …?". */
-const STEPS: readonly { read: (screen: string) => TransferDialog | null; key: (d: TransferDialog) => string | null }[] = [
+const STEPS: readonly { read: (screen: string, expected?: string) => TransferDialog | null; key: (d: TransferDialog) => string | null }[] = [
   { read: readOwnershipDialog, key: ownershipKey },
   { read: readShareConsent, key: shareConsentKey }
 ]
@@ -76,6 +76,7 @@ export type OwnershipAnswer =
 
 export const OWNERSHIP_WATCH_MS = 60 * 60_000
 const POLL_MS = 400
+const SESSION_PROOF_WAIT_MS = 15_000
 const MAX_KEYS = 6
 
 export async function answerOwnershipDialog(
@@ -90,7 +91,10 @@ export async function answerOwnershipDialog(
   // Keep the baseline across both dialogs. A key between them cancels consent.
   let shownRev: number | undefined
   let priorRev = deps.inputRev()
+  let verified = false
+  let proofDeadline: number | undefined
   let recipient: string | undefined
+  let variant: TransferDialog['variant']
   let lastSelection: number | undefined
   let firstDoneAt: number | undefined
   let keys = 0
@@ -111,12 +115,16 @@ export async function answerOwnershipDialog(
     }
     if (pinned !== undefined) {
       const session = deps.sessionId()
-      if (session !== carriedSessionId && (session !== undefined || shownRev !== undefined)) {
+      if (session === carriedSessionId) verified = true
+      else if (session !== undefined || verified) {
         return { kind: 'stopped', reason: 'session-changed', keys, seen: shownRev !== undefined }
       }
       if (shownRev !== undefined && deps.inputRev() !== shownRev) return { kind: 'stopped', reason: 'user-key', keys, seen: true }
       const screen = deps.screen()
-      const dialog = STEPS[step].read(screen)
+      if (proofDeadline !== undefined && deps.now() >= proofDeadline) {
+        return { kind: 'stopped', reason: 'session-changed', keys, seen: true }
+      }
+      const dialog = STEPS[step].read(screen, recipient)
       if (dialog === null) {
         const seen = shownRev !== undefined
         if (step === 0 && seen) return { kind: 'stopped', reason: 'dialog-changed', keys, seen }
@@ -126,13 +134,26 @@ export async function answerOwnershipDialog(
           return step === 0 ? { kind: 'stopped', reason: 'turn-ended', keys, seen } : { kind: 'answered', keys, consent: false }
         }
       } else {
-        if (session !== carriedSessionId) return { kind: 'stopped', reason: 'session-changed', keys, seen: true }
         if (shownRev === undefined && deps.inputRev() !== priorRev) {
           return { kind: 'stopped', reason: 'user-key', keys, seen: true }
         }
         shownRev ??= deps.inputRev()
-        recipient ??= dialog.target
-        if (recipient !== dialog.target || shownRev === undefined) return { kind: 'stopped', reason: 'dialog-changed', keys, seen: true }
+        if (recipient === undefined) {
+          recipient = dialog.target
+          variant = dialog.variant
+        }
+        // The confirmation may add or omit the organization. Allow one
+        // change of presentation at the step boundary only. The native
+        // check below verifies the new label against the same pinned UUIDs.
+        if (step === 1 && lastSelection === undefined && recipient !== dialog.target) {
+          const [short, full] = recipient.length < dialog.target.length ? [recipient, dialog.target] : [dialog.target, recipient]
+          if (/^[^\s()]+@[^\s()]+$/.test(short) && full.startsWith(short + ' (') && full.endsWith(')')) {
+            recipient = dialog.target
+          }
+        }
+        if (recipient !== dialog.target || shownRev === undefined || (step === 0 && variant !== dialog.variant)) {
+          return { kind: 'stopped', reason: 'dialog-changed', keys, seen: true }
+        }
         // Never repeat an arrow while the CLI is still drawing its response.
         if (lastSelection === dialog.selected) {
           await deps.sleep(POLL_MS)
@@ -140,16 +161,38 @@ export async function answerOwnershipDialog(
         }
         const expected = lastSelection === undefined ? (step === 0 ? 0 : 1) : lastSelection + (step === 0 ? 1 : -1)
         if (dialog.selected !== expected) return { kind: 'stopped', reason: 'dialog-changed', keys, seen: true }
+        // PTY output can beat the authenticated SessionStart event. Pin the
+        // first menu, recipient and input revision while we wait. A requested
+        // resume, even with a matching recipient, is never session proof.
+        if (session !== carriedSessionId) {
+          proofDeadline ??= deps.now() + SESSION_PROOF_WAIT_MS
+          await deps.sleep(POLL_MS)
+          continue
+        }
+        proofDeadline = undefined
         const key = STEPS[step].key(dialog)
         if (key === null) return { kind: 'stopped', reason: 'cursor-below', keys, seen: true }
         if (keys >= MAX_KEYS) return { kind: 'stopped', reason: 'too-many-keys', keys, seen: true }
         try {
-          if (!await deps.recipientMatches(recipient)) return { kind: 'stopped', reason: 'dialog-changed', keys, seen: true }
+          if (!await deps.recipientMatches(recipient)) {
+            // Only before the first key, let the pinned profile disambiguate
+            // a word hard-wrapped in both labels. Never change recipients later.
+            const joined = keys === 0 ? readOwnershipDialog(screen, undefined, true)?.target : undefined
+            if (!joined || joined === recipient || !await deps.recipientMatches(joined)) {
+              return { kind: 'stopped', reason: 'dialog-changed', keys, seen: true }
+            }
+            recipient = joined
+          }
           if (!await deps.live()) return { kind: 'stopped', reason: 'pane-gone', keys, seen: true }
           if (deps.generation() !== pinned.generation || deps.spawnId() !== pinned.spawnId) return { kind: 'stopped', reason: 'respawned', keys, seen: true }
           if (deps.inputRev() !== shownRev) return { kind: 'stopped', reason: 'user-key', keys, seen: true }
           if (deps.sessionId() !== session) return { kind: 'stopped', reason: 'session-changed', keys, seen: true }
-          if (deps.screen() !== screen) return { kind: 'stopped', reason: 'dialog-changed', keys, seen: true }
+          // A resize can reflow the text during either IPC call. Parse the
+          // live frame again and require the very same menu and cursor.
+          const current = STEPS[step].read(deps.screen(), recipient)
+          if (!current || current.target !== recipient || current.selected !== dialog.selected || current.variant !== dialog.variant) {
+            return { kind: 'stopped', reason: 'dialog-changed', keys, seen: true }
+          }
           if (key === KEY_ENTER) deps.copying?.(pinned.spawnId)
           await deps.write(pinned.spawnId, key)
         } catch {

@@ -1,3 +1,5 @@
+import type { PoolRotation } from './pool-rotation'
+
 /**
  * One line of the account switch trail (diagnostics/pool-rotation.log,
  * release builds too): which pane, what happened, and plain enums/numbers.
@@ -5,12 +7,27 @@
  * phases and durations only, and strings are cut short here as a guard.
  */
 export type PoolLogEvent = 'queued' | 'held' | 'switched' | 'dropped' | 'failed' | 'bound-reached' |
+  /** Post-switch copy dialog outcome, never the displayed recipient. */
+  'ownership' |
   /** The wrap-up notice: armed, handed to the agent (`via`), or never out. */
   'notice-armed' | 'notice-sent' | 'notice-undelivered' |
   /** Moved, but the pane is in another conversation: no continue prompt. */
   'continue-skipped'
 
 export type PoolLogValue = string | number | boolean | null
+
+/** Project only numeric usage and known enums. Recompute the countdown at
+ *  each stage, including when a hold lasts until the source resets. */
+export function rotationLog(r: Pick<PoolRotation, 'trigger' | 'reason'> | undefined, now = Date.now()): Record<string, PoolLogValue> {
+  const reason = r?.reason
+  return {
+    trigger: r?.trigger ?? null,
+    window: reason?.window ?? null,
+    pct: reason?.pct ?? null,
+    threshold: reason?.threshold ?? null,
+    minutesUntilReset: reason?.resetsAt ? Math.max(0, Math.ceil((reason.resetsAt * 1000 - now) / 60_000)) : null
+  }
+}
 
 const MAX_VALUE = 120
 

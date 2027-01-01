@@ -474,7 +474,8 @@ async function createSession(q: Request, active: () => boolean): Promise<Respons
   const resume = q.op === 'session.split'
   if (resume) {
     if (!q.recentId || !q.account || q.account === WORKSPACE_ACCOUNT ||
-        Object.keys(q).some(k => !['id', 'op', 'workspaceId', 'paneId', 'generation', 'agent', 'account', 'recentId'].includes(k))) fail()
+        (q.confirmed !== undefined && q.confirmed !== true) ||
+        Object.keys(q).some(k => !['id', 'op', 'workspaceId', 'paneId', 'generation', 'agent', 'account', 'recentId', 'confirmed'].includes(k))) fail()
   } else if (Object.keys(q).some(key => !CREATE_FIELDS.has(key))) fail()
   if (typeof workspaceId !== 'string' || !workspaceId) fail()
   if (q.action !== undefined && (!paneId || typeof q.action !== 'string')) fail()
@@ -505,7 +506,9 @@ async function createSession(q: Request, active: () => boolean): Promise<Respons
   }
   const { agentId, profile } = choice
   if (resume) {
-    return executeRecent(q, active, undefined, target => {
+    return executeRecent(q, active, () => {
+      if (!sameLaunch(choice, guard())) fail()
+    }, target => {
       if (!sameLaunch(choice, guard()) || target.agentId !== agentId || target.accountId !== profile?.accountId) fail()
       const place = placeSession(workspaceId, paneId!)
       const created = app().splitPane(paneId!, place.direction, agentId, workspaceId, profile, place.leafId, target.sessionId) ?? fail()
@@ -555,10 +558,12 @@ export type Cursor = { version?: string; media?: string; image?: string }
 export async function execute(q: Request, active: () => boolean, cursor?: Cursor, watched?: Request): Promise<Response> {
   const { id, op, workspaceId, paneId, generation, text } = q
   if (!active() || typeof id !== 'string' || id.length > 80) fail()
-  if (q.forSplit !== undefined) {
+  if (q.forSplit !== undefined || q.resumeQuery !== undefined) {
     if (op !== 'session.list' || !workspaceId || q.forSplit !== true || cursor ||
-        Object.keys(q).some(k => !['id', 'op', 'workspaceId', 'forSplit'].includes(k))) fail()
-    return listRecent(id, workspaceId, active, undefined, true)
+        Object.keys(q).some(k => !['id', 'op', 'workspaceId', 'forSplit', 'resumeQuery'].includes(k))) fail()
+    return listRecent(id, workspaceId, active, undefined, true, q.resumeQuery === undefined ? undefined : {
+      query: q.resumeQuery, generation: (w, pane) => target(w, pane).generation,
+    })
   }
   const formAction = op === 'question.open' || op === 'question.submit'
   if (q.forms !== undefined) fail()
@@ -596,9 +601,9 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   const poolChange = op === 'pool.join' || op === 'pool.leave' || op === 'pool.rotate'
   const creates = op === 'workspace.create' || op === 'pane.create' || op === 'session.create' || op === 'session.split'
   if (!poolChange && !creates && (q.pool !== undefined || q.poolRevision !== undefined)) fail()
-  if ([q.members, q.threshold, q.whenExhausted].some(v => v !== undefined) || (!poolChange && q.rotate !== undefined)) fail()
+  if ([q.members, q.threshold, q.weeklyThreshold, q.whenExhausted].some(v => v !== undefined) || (!poolChange && q.rotate !== undefined)) fail()
   const finishing = op === 'draft.send' || op === 'draft.clear'
-  if (op !== 'slash.send' && (q.slash !== undefined || (q.confirmed !== undefined && op !== 'pane.resume' && op !== 'account.force' && op !== 'menu.key' && op !== 'queue.steer' && op !== 'question.submit' && !finishing && q.anyway === undefined))) fail()
+  if (op !== 'slash.send' && (q.slash !== undefined || (q.confirmed !== undefined && op !== 'pane.resume' && op !== 'session.split' && op !== 'account.force' && op !== 'menu.key' && op !== 'queue.steer' && op !== 'question.submit' && !finishing && q.anyway === undefined))) fail()
   if (op !== 'queue.steer' && q.queue !== undefined) fail()
   if (!finishing && q.draft !== undefined) fail()
   if (q.anyway !== undefined && op !== 'prompt.send' && op !== 'draft.send' &&

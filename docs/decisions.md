@@ -3,6 +3,39 @@
 Decisions made by the maintainer that every contributor follows. Newest
 first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
+## 2027-01-01
+
+- **Resume by account** (user). New session starts the Resume list on
+  All accounts for the selected folder. Include authorized profiles even
+  without an open pane. Separate the account filter from the launch
+  account. Group shared histories, preserve distinct copies, prefer the
+  verified owner and ask when ownership is unclear. Offer to go to an
+  existing pane. Keep Resume here restricted to compatible histories.
+- **Rotation timing and running work** (user). Default to 85% used for
+  five hours and 95% for the week. Preserve the existing five-hour setting
+  on upgrade. Ignore a window for automatic rotation during the last
+  20 minutes before its reset. Check both windows independently. When a
+  hard limit is about to reset, wait for that account and continue there
+  under the automatic resume policy. Keep waiting for background commands
+  and helpers, even on a long wait. Offer a manual switch.
+- **Explain account changes** (user). Show both usage windows on the phone.
+  Keep the source window, usage, threshold and time to reset in rotation
+  diagnostics without login details. Verify Claude's email-only copy and
+  consent labels against the pinned account and organization.
+- **Open new Remote sessions in Chat** (user). A new Codex or Claude Code
+  pane opens in Chat even before its first transcript arrives. Keep Live
+  output available on demand and respect the reader's choice as history loads.
+- **Automate the handoff from a limited account to a pool** (user).
+  Recognize Claude Code's limit screen so a switch can proceed without a
+  manual Esc. Follow the CLI's copy and confirmation steps for the verified
+  destination. Keep the manual setting and stop for an unrelated question,
+  a draft or an unverified recipient. Never buy credits or save consent for
+  future conversations.
+- **Keep the switch independent of the phone layout** (user). Use the
+  live desktop session and verify the same choices across line wraps and
+  resizes. Remember which fixed pane had its turn cut short so only that
+  conversation gets a continuation when it joins the pool.
+
 ## 2026-12-31
 
 - **A pool never moves a pane in silence** (user). When the wrap-up request

@@ -1,5 +1,6 @@
 export const RECENT_SCAN_INTERVAL_MS = 3000
 export const RECENT_TTL_MS = 120000
+export const MAX_RESUME_SEARCH = 160
 export const ATTACHMENT_CHUNK_BYTES = 65536
 export const ATTACHMENT_BYTES = 8 * 1024 * 1024
 export const ATTACHMENT_COUNT = 4
@@ -100,6 +101,9 @@ export type Request = {
     | 'session.get'
   workspaceId?: string
   forSplit?: boolean
+  /** Presence requests the all-profile picker. Only opaque account and
+   *  continuation handles issued by the PC are accepted. */
+  resumeQuery?: ResumeQuery
   recentId?: string
   paneId?: string
   generation?: string
@@ -133,6 +137,7 @@ export type Request = {
   /** Account handles in rotation order. */
   members?: string[]
   threshold?: number
+  weeklyThreshold?: number
   whenExhausted?: RemotePool['whenExhausted']
   rotate?: PoolRotate
   branch?: string
@@ -212,6 +217,7 @@ export type RemoteUsage = { at: number; fiveHour?: RemoteWindow; sevenDay?: Remo
 export const switchReasons = {
   'agent-working': 'Agent working', 'agent-blocked': 'Waiting for an answer',
   subagents: 'Subagents running', draft: 'Draft on PC', typing: 'Typing on PC',
+  background: 'Background commands or helpers running', 'background-unknown': 'Checking background work',
   settling: 'Settling', hidden: 'Pane hidden on PC',
 }
 /** Why the pane cannot change its account now, or why the last try failed. */
@@ -241,12 +247,15 @@ export type RemotePool = {
     blocked?: true
   }[]
   threshold: number
+  weeklyThreshold?: number
   whenExhausted: 'resume' | 'notify'
   /** Some accounts cannot be shown. The PC refuses to save it, but not to delete it. */
   partial?: true
 }
 export type LaunchPools = {
   pools: RemotePool[]
+  /** Older desktops reject an extra field on pool.save, even on first creation. */
+  separateThresholds?: true
   /** By account handle. Follows an account through renames and reconnects. */
   keys?: Record<string, string>
   /** Named profiles sharing the default folder are fixed-account only. */
@@ -260,6 +269,7 @@ export type LaunchPools = {
 export type PaneRotation = {
   status?: string
   detail?: string
+  reason?: import('../lib/pool-rotation').RotationReason
   next?: string
   noNext?: string
   canSwitch?: true
@@ -392,7 +402,29 @@ export type Message = {
   activity?: Activity
 }
 export type Page = { messages: Message[]; older?: string; truncated: boolean; found: boolean; /** Not written yet, rather than unavailable. */ absent?: boolean }
-export type Recent = { account?: string; id: string; name: string; agent: string; updatedAtMs: number }
+export type ResumeQuery = { agent?: string; account?: string; search?: string; cursor?: string; refresh?: true }
+export type ResumeProgress = {
+  cursor?: string
+  scanned: number
+  skipped: number
+  complete: boolean
+  /** Time left on the PC for the current handles, independent of phone clock skew. */
+  remainingMs?: number
+}
+export type Recent = {
+  id: string
+  name: string
+  agent: string
+  updatedAtMs: number
+  /** Verified owner or the only independent copy. */
+  account?: string
+  /** Launch handles with a verified copy, including shared stores. */
+  accounts?: string[]
+  shared?: boolean
+  transferable?: boolean
+  open?: { workspaceId: string; paneId: string; generation: string }
+  unavailable?: string
+}
 export type AgentNode = {
   id: string
   parent?: string
@@ -440,6 +472,7 @@ export type Response = {
   settled?: NoticeCheck
   desktopVersion?: string
   splitResumeAvailable?: boolean
+  resumeCatalogAvailable?: boolean
   settingsAvailable?: boolean
   settings?: {
     revision: string
@@ -468,6 +501,7 @@ export type Response = {
   launch?: LaunchAgent[]
   created?: { workspaceId: string; paneId: string }
   recent?: Recent[]
+  resumeProgress?: ResumeProgress
   page?: Page
   tool?: ToolDetail
   matches?: FileMatch[]
@@ -529,7 +563,7 @@ export function paneRequest(workspaceId: string, pane: Pane, command: PaneComman
 
 export type PoolCommand =
   | { op: 'pool.save'; pool?: string; poolRevision?: string; name: string; members: string[]; threshold: number
-      whenExhausted: RemotePool['whenExhausted']; confirmed?: true }
+      weeklyThreshold?: number; whenExhausted: RemotePool['whenExhausted']; confirmed?: true }
   | { op: 'pool.delete'; pool: string; poolRevision: string }
   | { op: 'pool.unblock'; pool: string; poolRevision: string; account: string }
 

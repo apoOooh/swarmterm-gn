@@ -6,6 +6,8 @@ use crate::{
     sessions::{self, thread},
 };
 use serde::Serialize;
+use sha2::{Digest, Sha256};
+pub(crate) mod picker;
 use std::{
     collections::HashMap,
     fs::{self, File},
@@ -54,13 +56,23 @@ enum Skip {
     Unverified,
     /// Nobody can say, for lack of access or budget.
     Unknown,
+    Oversized,
 }
 
 /// Bytes left to read in one scan.
 struct Budget {
+    file: u64,
     sessions: u64,
     /// Records read only to learn whether a file belongs to the folder.
     probes: u64,
+}
+
+struct Verified {
+    title: String,
+    view: Response,
+    owner: Option<String>,
+    version: String,
+    history_id: String,
 }
 
 #[derive(Serialize)]
@@ -71,6 +83,7 @@ pub struct Recent {
     updated_at_ms: u64,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn query(
     webview: tauri::Webview,
     folder: String,
@@ -79,12 +92,29 @@ pub async fn query(
     session: Option<String>,
     before: Option<String>,
     detail: Option<String>,
+    revision: Option<String>,
 ) -> Result<Response, String> {
     webview
         .state::<crate::pty::AppState>()
         .admin_policy
         .check(crate::policy::Lock::RemoteControl)?;
     tauri::async_runtime::spawn_blocking(move || {
+        if let Some(revision) = revision {
+            let accounts = crate::accounts::list(webview.app_handle()).ok()?;
+            return picker::check(
+                &accounts,
+                &folder,
+                &agent,
+                session.as_deref()?,
+                Request {
+                    account: account.as_deref(),
+                    before: before.as_deref(),
+                    detail: detail.as_deref(),
+                },
+                picker::Proof::Preview(&revision),
+                true,
+            );
+        }
         let root = crate::remote::TranscriptStore::select(&agent, account.as_deref(), || {
             crate::accounts::list(webview.app_handle())
         })
@@ -279,6 +309,7 @@ fn scan(
     // transcript verification or change which file a continuation reads.
     let mut names = (codex && wanted.is_none()).then(|| codex_index(root));
     let mut budget = Budget {
+        file: FILE_LIMIT,
         sessions: 2 * FILE_LIMIT,
         probes: 2 * FILE_LIMIT,
     };
@@ -299,10 +330,10 @@ fn scan(
             &mut skip,
         );
         checked += usize::from(verified.is_some() || skip == Skip::Unverified);
-        let Some((title, view)) = verified else {
+        let Some(Verified { title, view, .. }) = verified else {
             match skip {
                 Skip::Unrelated => {}
-                Skip::Unverified => list.omitted.push(session_id),
+                Skip::Unverified | Skip::Oversized => list.omitted.push(session_id),
                 Skip::Unknown => list.partial = true,
             }
             continue;
@@ -366,7 +397,12 @@ pub(crate) fn same_folder(
 
 /// An agent can change into a subfolder during a session. Compare the exact
 /// spelling of the verified folder: another case can be another directory.
-fn in_folder(value: &serde_json::Value, folder: &str, alias: &mut Option<String>) -> bool {
+fn in_folder(
+    value: &serde_json::Value,
+    folder: &str,
+    alias: &mut Option<String>,
+    last_child: &mut Option<String>,
+) -> bool {
     use std::path::{Component, MAIN_SEPARATOR};
     if same_folder(value, folder, alias) {
         return true;
@@ -381,7 +417,10 @@ fn in_folder(value: &serde_json::Value, folder: &str, alias: &mut Option<String>
     let Some(path) = value.as_str().map(plain) else {
         return false;
     };
-    !Path::new(&path)
+    if last_child.as_ref() == Some(&path) {
+        return true;
+    }
+    let valid = !Path::new(&path)
         .components()
         .any(|c| matches!(c, Component::ParentDir))
         && [Some(folder), alias.as_deref()]
@@ -391,6 +430,11 @@ fn in_folder(value: &serde_json::Value, folder: &str, alias: &mut Option<String>
                 path.strip_prefix(plain(base).trim_end_matches(MAIN_SEPARATOR))
                     .is_some_and(|rest| rest.starts_with(MAIN_SEPARATOR))
             })
+        && guard_existing(Path::new(&path)).is_some();
+    if valid {
+        *last_child = Some(path);
+    }
+    valid
 }
 
 // Verify and render the same open file. Full validation deliberately excludes
@@ -404,7 +448,7 @@ fn verify(
     budget: &mut Budget,
     request: Option<Request<'_>>,
     skip: &mut Skip,
-) -> Option<(String, Response)> {
+) -> Option<Verified> {
     // Claude files sit in the folder's own directory. A rollout that cannot
     // be opened could be any folder's.
     *skip = if codex {
@@ -421,12 +465,15 @@ fn verify(
         Some(request) if request.detail.is_none() => Some(pager(request)?.preview()),
         _ => None,
     };
-    *skip = Skip::Unrelated;
+    let mut digest = Sha256::new();
+    let mut owner = None;
+    let mut pending_root = false;
     let mut admitted = false;
     // Only a file known to belong to this folder counts as a session of it.
     let admit = |sessions: &mut u64, skip: &mut Skip| {
         *skip = Skip::Unverified;
-        if len > FILE_LIMIT {
+        if len > budget.file {
+            *skip = Skip::Oversized;
             return None;
         }
         let Some(left) = sessions.checked_sub(len) else {
@@ -436,9 +483,10 @@ fn verify(
         *sessions = left;
         Some(true)
     };
-    let mut reader = BufReader::new((&file).take(len.min(FILE_LIMIT)));
+    let mut reader = BufReader::new((&file).take(len.min(budget.file)));
     let mut line = String::new();
     let mut alias = None;
+    let mut last_child = None;
     let mut title = None;
     let mut renamed = ClaudeTitles::default();
     let mut offset = 0;
@@ -450,6 +498,12 @@ fn verify(
             .read_line(&mut line)
             .ok()?;
         if size == 0 {
+            if !admitted {
+                if offset == 0 {
+                    *skip = Skip::Unrelated;
+                }
+                return None;
+            }
             // A tool row is read only after the whole file passed the checks.
             let result = match (preview, request.and_then(|r| r.detail)) {
                 (Some(preview), _) => Response::Preview(preview.finish()?),
@@ -468,7 +522,13 @@ fn verify(
             if title.is_none() {
                 *skip = Skip::Unrelated;
             }
-            return Some((renamed.resolve().unwrap_or(title?), result));
+            return Some(Verified {
+                title: renamed.resolve().unwrap_or(title?),
+                view: result,
+                owner,
+                version: picker::file_version(&file, path)?,
+                history_id: format!("{:x}", digest.finalize()),
+            });
         }
         if !admitted {
             let Some(left) = budget.probes.checked_sub(size as u64) else {
@@ -478,8 +538,10 @@ fn verify(
             budget.probes = left;
         }
         if size as u64 > LINE_LIMIT {
+            *skip = Skip::Oversized;
             return None;
         }
+        digest.update(line.as_bytes());
         let v: serde_json::Value = serde_json::from_str(&line).ok()?;
         if v["timestamp"]
             .as_str()
@@ -491,17 +553,19 @@ fn verify(
         if codex {
             let p = &v["payload"];
             if index == 0 {
-                if kind != "session_meta"
-                    || p["id"] != id
-                    || !same_folder(&p["cwd"], folder, &mut alias)
+                if kind != "session_meta" || p["id"] != id {
+                    return None;
+                }
+                if !same_folder(&p["cwd"], folder, &mut alias)
                     || !matches!(p["source"].as_str(), Some("cli" | "vscode"))
                 {
+                    *skip = Skip::Unrelated;
                     return None;
                 }
                 admitted = admit(&mut budget.sessions, skip)?;
             } else if kind == "session_meta"
                 || p.get("cwd")
-                    .is_some_and(|cwd| !in_folder(cwd, folder, &mut alias))
+                    .is_some_and(|cwd| !in_folder(cwd, folder, &mut alias, &mut last_child))
             {
                 return None;
             }
@@ -516,21 +580,30 @@ fn verify(
                 return None;
             }
             match v.get("cwd") {
-                // Two folders can share a store. The first record that names
-                // one must name exactly this workspace's folder.
+                // A leading tool or system record can name a child. In
+                // that case require a later real turn in the exact root.
                 Some(cwd) if !admitted => {
-                    if !same_folder(cwd, folder, &mut alias) {
+                    if same_folder(cwd, folder, &mut alias) {
+                        if !pending_root || (turn && v["isMeta"] != true) {
+                            admitted = admit(&mut budget.sessions, skip)?;
+                        }
+                    } else if in_folder(cwd, folder, &mut alias, &mut last_child) {
+                        pending_root = true;
+                    } else {
+                        if !pending_root {
+                            *skip = Skip::Unrelated;
+                        }
                         return None;
                     }
-                    admitted = admit(&mut budget.sessions, skip)?;
                 }
-                Some(cwd) if !in_folder(cwd, folder, &mut alias) => return None,
+                Some(cwd) if !in_folder(cwd, folder, &mut alias, &mut last_child) => return None,
                 None if turn => return None,
                 _ => {}
             }
             if request.is_none() {
                 observe_claude_title(&v, id, &mut renamed);
             }
+            picker::observe_owner(&v, id, &mut owner);
         }
         if title.is_none() {
             title = thread::messages(&v, codex, usize::MAX)
@@ -911,6 +984,51 @@ mod tests {
     }
 
     #[test]
+    fn resume_picker_finishes_long_prompts_and_accepts_a_later_exact_root() {
+        let t = tempfile::tempdir().unwrap();
+        let base = t.path().join("workspace");
+        let sub = base.join("project");
+        fs::create_dir_all(&sub).unwrap();
+        let folder = base.to_str().unwrap();
+        let dir = t.path().join(sessions::claude::encode_project_dir(folder));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(format!("{ID}.jsonl"));
+        let head = json!({"type":"system","sessionId":ID,"cwd":sub,"pad":"x".repeat(124700)});
+        let ask = json!({"type":"user","sessionId":ID,"cwd":folder,"message":{"content":"Testing".repeat(2200)}});
+        fs::write(&file, format!("{head}\n{ask}\n")).unwrap();
+        assert_eq!(listed_titles(t.path(), folder, false).len(), 1);
+        assert_eq!(sessions::claude::scan(t.path(), folder).len(), 1);
+        let mut aligned = head.clone();
+        aligned["cwd"] = json!(folder);
+        fs::write(&file, format!("{aligned}\n{ask}\n")).unwrap();
+        assert_eq!(listed_titles(t.path(), folder, false).len(), 1);
+        assert_eq!(sessions::claude::scan(t.path(), folder).len(), 1);
+        fs::write(&file, format!("{}\n{head}\n", claude(folder))).unwrap();
+        assert_eq!(listed_titles(t.path(), folder, false).len(), 1);
+        assert_eq!(sessions::claude::scan(t.path(), folder).len(), 1);
+    }
+
+    #[test]
+    fn resume_picker_desktop_title_crosses_head_limit() {
+        let t = tempfile::tempdir().unwrap();
+        let folder = t.path().to_str().unwrap();
+        let dir = t.path().join(sessions::claude::encode_project_dir(folder));
+        fs::create_dir_all(&dir).unwrap();
+        let head = json!({"type":"system","sessionId":ID,"cwd":folder,"pad":"x".repeat(124700)});
+        let ask = json!({"type":"user","sessionId":ID,"cwd":folder,"message":{"content":"Testing".repeat(2200)}});
+        fs::write(dir.join(format!("{ID}.jsonl")), format!("{head}\n{ask}\n")).unwrap();
+        let rows = sessions::claude::scan(t.path(), folder);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].title.starts_with("Testing"));
+        let huge = json!({"type":"user","sessionId":ID,"cwd":folder,"message":{"content":"x".repeat(LINE_LIMIT as usize)}});
+        fs::write(dir.join(format!("{ID}.jsonl")), huge.to_string()).unwrap();
+        assert_eq!(
+            sessions::claude::scan(t.path(), folder)[0].title,
+            "Claude session 018f3b2a"
+        );
+        assert!(!found(t.path(), folder, false));
+    }
+    #[test]
     fn remote_catalog_accepts_subfolders_and_large_records() {
         type Record<'a> = Box<dyn Fn(&Path) -> String + 'a>;
         for codex in [false, true] {
@@ -1027,7 +1145,11 @@ mod tests {
         let len = fs::metadata(&path).unwrap().len();
         let check = |sessions, probes| {
             let mut skip = Skip::Unrelated;
-            let mut budget = Budget { sessions, probes };
+            let mut budget = Budget {
+                file: FILE_LIMIT,
+                sessions,
+                probes,
+            };
             let ok = verify(&path, ID, folder, false, &mut budget, None, &mut skip).is_some();
             (ok, skip)
         };
@@ -1088,10 +1210,15 @@ mod tests {
         let len = data.len() as u64;
         let mut skip = Skip::Unrelated;
         let mut budget = Budget {
+            file: FILE_LIMIT,
             sessions: len,
             probes: len,
         };
-        let (title, preview) = verify(
+        let Verified {
+            title,
+            view: preview,
+            ..
+        } = verify(
             &path,
             ID,
             folder,

@@ -39,7 +39,7 @@ fn root(base: &Path, sub: &str, shared: Option<&Path>) -> Result<PathBuf, String
 
 /// A missing store or transcript is distinct from an unreadable one. A
 /// duplicate anywhere in this profile can make --resume pick the wrong file.
-fn locate(dir: &Path, id: &str, codex: bool) -> Result<Option<PathBuf>, String> {
+pub(crate) fn locate(dir: &Path, id: &str, codex: bool) -> Result<Option<PathBuf>, String> {
     let Some(_guard) = guard_existing(dir).ok_or(UNSAFE)? else {
         return Ok(None);
     };
@@ -54,7 +54,10 @@ fn locate(dir: &Path, id: &str, codex: bool) -> Result<Option<PathBuf>, String> 
         };
     }
     let mut found = None;
-    for entry in fs::read_dir(dir).map_err(|_| UNSAFE)? {
+    for (index, entry) in fs::read_dir(dir).map_err(|_| UNSAFE)?.enumerate() {
+        if index >= 32_768 {
+            return Err(UNSAFE.into());
+        }
         let entry = entry.map_err(|_| UNSAFE)?;
         let kind = entry.file_type().map_err(|_| UNSAFE)?;
         if kind.is_symlink() {

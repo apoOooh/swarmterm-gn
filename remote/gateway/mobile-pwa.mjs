@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { random } from './relay.mjs'
+import { pendingChat } from './mobile-fixture.mjs'
 
 const origin = 'https://remote.invalid'
 const button = (page, name) => page.getByRole('button', { name, exact: true })
@@ -202,6 +203,23 @@ export function registerPwa(mobile) {
       new MessageEvent('message', { origin: location.origin, data: { input } })), '#input=' + pc + '.' + notice)
     await page.getByText('The second chat').waitFor()
     assert.ok(f.requests.every(q => q.op === 'watch'))
+  })
+
+  mobile('input notification opens Chat without history and Back returns there from Live output', async f => {
+    const { page } = f
+    const pc = await page.evaluate(() => localStorage.getItem('pc'))
+    const notice = random()
+    f.snapshot.workspaces[0].panes[0].notice = notice
+    await page.goto('about:blank')
+    await page.goto(origin + '/#input=' + pc + '.' + notice)
+    await pendingChat(f, 'other')
+    await button(page, 'Show session controls').tap()
+    await button(page, 'Live output').tap()
+    await page.getByText('12 passed').waitFor()
+    await button(page, 'Back to chat').tap()
+    await pendingChat(f, 'other')
+    await page.goForward()
+    await page.getByText('12 passed').waitFor()
   })
 
   mobile('input notification opens a specific chat on cold and warm starts and rejects stale links', async f => {

@@ -8,6 +8,11 @@ export type CreateIntent = {
   fromChat?: boolean
 }
 
+export function labelFor(row: { name: string }, rows: { name: string }[]) {
+  const duplicate = rows.some((other) => other !== row && row.name === other.name)
+  return duplicate ? row.name + ' · ' + (rows.indexOf(row) + 1) : row.name
+}
+
 function visible(pane: Pane) {
   // Older PCs don't send pane numbers. Only an explicit null means parked.
   return pane.number !== null && !!pane.generation

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { inventory } from './mobile-fixture.mjs'
+import { inventory, pendingChat } from './mobile-fixture.mjs'
 
 const screen = { id: 'media1', name: 'shot.png', kind: 'image', shownAt: 12 }
 const movie = { id: 'media2', name: 'clip.webm', kind: 'video', shownAt: 10 }
@@ -98,7 +98,7 @@ export function registerMedia(mobile) {
     await original.click()
     await thumbnail.evaluate(img => img.decode())
     await page.getByText('Other pane', { exact: true }).click()
-    await page.getByText('12 passed').waitFor()
+    await pendingChat(f, 'other')
     assert.equal(await thumbnail.count(), 0)
     await original.click()
     await thumbnail.evaluate(img => img.decode())

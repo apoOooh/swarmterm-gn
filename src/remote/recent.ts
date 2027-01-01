@@ -1,12 +1,14 @@
 import { isValidSessionId } from '@/lib/resume-command'
 import { collectLeaves } from '@/lib/layout-tree'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
+import { useAgentAvailabilityStore } from '@/store/agent-availability-store'
 import { useAppStore, type Workspace } from '@/store/app-store'
 import { remoteRecentSessions, remoteRecentThread, remoteRecentToolDetail, type RecentSession } from '@/tauri/remote'
 import { random, valid as validCursor } from './channel'
 import { detachedConflicts, type DetachedConflict } from './detached'
 import { recentAccount } from './launch'
 import { profileDirectory } from './profile'
+import { prepareResume, ResumeCatalog, resumeProfiles, type PaneGeneration, type ResumeSelection } from './resume-catalog'
 import { inferredTitle } from './titles'
 import { DETAIL_UNAVAILABLE } from './tool-detail'
 import {
@@ -16,6 +18,7 @@ import {
   RECENT_TTL_MS,
   supported,
   type Recent,
+  type ResumeQuery,
   type Request,
   type Response,
 } from './protocol'
@@ -27,10 +30,12 @@ const MAX_READS = 60
 
 type Profile = { agentId: string; accountId?: string }
 type ProfileSession = RecentSession & { profile: Profile }
-type RecentTarget = Profile & { sessionId: string }
+type RecentTarget = (Profile & { sessionId: string; revision?: never }) | ResumeSelection
 type Preview = { recentId: string; target: RecentTarget; older?: string }
 export type ResumeDestination = { paneId: string; generation: string; action: string }
 type RecentScope = {
+  index?: ResumeCatalog
+  issued?: boolean
   destination?: ResumeDestination
   workspaceId: string
   cwd: string
@@ -50,9 +55,13 @@ let nextScan = 0
 export function clearRecent() {
   catalog = undefined
 }
-function recentSource(workspaces: readonly Workspace[], workspaceId: string, destination?: ResumeDestination) {
+function recentSource(workspaces: readonly Workspace[], workspaceId: string, destination?: ResumeDestination, allProfiles = false) {
   const w = workspaces.find((item) => item.id === workspaceId)
   if (!w?.cwd) return
+  if (allProfiles) {
+    const profiles = resumeProfiles()
+    return { cwd: w.cwd, profiles, membership: JSON.stringify([...profiles]) }
+  }
   const profiles = new Map<string, Profile>()
   const leaves = collectLeaves(w.layout)
   const pane = destination && leaves.find(p => p.id === destination.paneId)
@@ -69,7 +78,7 @@ function recentSource(workspaces: readonly Workspace[], workspaceId: string, des
 }
 
 function refreshRecent(scope: RecentScope, workspaces: readonly Workspace[]) {
-  const source = recentSource(workspaces, scope.workspaceId, scope.destination)
+  const source = recentSource(workspaces, scope.workspaceId, scope.destination, !!scope.index)
   if (source?.cwd !== scope.cwd || source.membership !== scope.membership) {
     clearRecent()
     return
@@ -81,7 +90,7 @@ function refreshRecent(scope: RecentScope, workspaces: readonly Workspace[]) {
     if (!scope.preview) return clearRecent()
   }
   // An open then close between IPC calls must not make an old handle valid again.
-  // Remember IDs only until the initial scan has registered its rows.
+  // An incremental index must also remember activity during earlier pages.
   const excluded = scope.scanning ?? new Set<string>()
   for (const w of workspaces) {
     for (const p of collectLeaves(w.layout)) {
@@ -98,8 +107,14 @@ useAppStore.subscribe((next, prev) => {
   if (catalog && next.workspaces !== prev.workspaces) refreshRecent(catalog, next.workspaces)
 })
 useAgentAccountsStore.subscribe((next, prev) => {
-  if (catalog && (next.accounts !== prev.accounts || next.error !== prev.error))
+  if (catalog?.index && next.statuses !== prev.statuses &&
+      Object.entries(prev.statuses).some(([key, before]) => before.identity && next.statuses[key]?.identity !== before.identity))
+    return clearRecent()
+  if (catalog && (next.accounts !== prev.accounts || next.error !== prev.error || next.defaultNames !== prev.defaultNames))
     refreshRecent(catalog, app().workspaces)
+})
+useAgentAvailabilityStore.subscribe(() => {
+  if (catalog?.index) refreshRecent(catalog, app().workspaces)
 })
 
 function checkRecent(scope: RecentScope, active: () => boolean) {
@@ -108,9 +123,13 @@ function checkRecent(scope: RecentScope, active: () => boolean) {
   if (catalog !== scope) fail()
 }
 
-export async function listRecent(id: string, workspaceId: string, active: () => boolean, destination?: ResumeDestination, forSplit = false): Promise<Response> {
-  const source = recentSource(app().workspaces, workspaceId, destination) ?? fail()
+export async function listRecent(id: string, workspaceId: string, active: () => boolean, destination?: ResumeDestination, forSplit = false,
+  picker?: { query: ResumeQuery; generation: PaneGeneration }): Promise<Response> {
   const now = Date.now()
+  if (picker && !picker.query?.refresh && catalog?.index && catalog.workspaceId === workspaceId && now < catalog.expires)
+    return pageCatalog(catalog, picker.query, id, active, picker.generation)
+  if (picker?.query?.cursor !== undefined) fail()
+  const source = recentSource(app().workspaces, workspaceId, destination, !!picker) ?? fail()
   if (now < nextScan) fail()
   nextScan = now + RECENT_SCAN_INTERVAL_MS
   const scope: RecentScope = {
@@ -121,9 +140,11 @@ export async function listRecent(id: string, workspaceId: string, active: () => 
     reads: 0,
     handles: new Map(),
     scanning: new Set(),
+    index: picker ? new ResumeCatalog(source.cwd, source.profiles) : undefined,
   }
   catalog = scope
   checkRecent(scope, active)
+  if (picker) return pageCatalog(scope, picker.query, id, active, picker.generation)
   const rows: ProfileSession[] = []
   const unverified: ProfileSession[] = []
   let partial = source.profiles.size > MAX_PROFILES
@@ -155,6 +176,28 @@ export async function listRecent(id: string, workspaceId: string, active: () => 
     (partial || more) && 'This list is not complete. Open missing sessions on your PC.',
   ].filter(Boolean).join(' ')
   return note ? { id, recent, note } : { id, recent }
+}
+
+async function pageCatalog(scope: RecentScope, query: ResumeQuery, id: string, active: () => boolean, generation: PaneGeneration) {
+  const check = () => {
+    checkRecent(scope, active)
+    if (Date.now() >= scope.expires) fail()
+  }
+  check()
+  // A new search revokes every previous handle. A sparse search that is
+  // still finding its first row can also keep scanning. Neither case
+  // extends the lifetime of a single existing launch authorization.
+  const renew = !query?.cursor || !scope.issued
+  if (!query?.cursor) delete scope.preview
+  const reply = await scope.index!.list(id, query, check, scope.scanning!, generation, scope.handles)
+  check()
+  const now = Date.now()
+  if (renew) {
+    scope.expires = now + RECENT_TTL_MS
+    scope.issued = scope.handles.size !== 0
+  }
+  reply.resumeProgress!.remainingMs = scope.expires - now
+  return reply
 }
 
 function registerRows(
@@ -197,6 +240,7 @@ async function recentTool(q: Request, active: () => boolean): Promise<Response> 
   scope.readingTool = true
   const tool = await remoteRecentToolDetail(
     scope.cwd, target.agentId, target.sessionId, target.accountId, detail ?? fail(),
+    ...(target.revision ? [target.revision] : []),
   ).catch(() => undefined)
   scope.readingTool = false
   if (preview() !== target) fail()
@@ -211,6 +255,8 @@ export async function executeRecent(
   if (op === 'tool.get') return recentTool(q, active)
   const scope = catalog ?? fail()
   if (!recentId || scope.workspaceId !== workspaceId || (op !== 'thread.get' && op !== 'session.resume' && op !== 'pane.resume' && op !== 'session.split')) fail()
+  if (scope.index && op !== 'thread.get' && op !== 'session.split') fail()
+  if (!scope.index && op === 'session.split' && q.confirmed !== undefined) fail()
   if (op === 'pane.resume') {
     const dest = scope.destination
     if (!dest || !checkPane || !q.confirmed || scope.preview?.recentId !== recentId ||
@@ -234,10 +280,19 @@ export async function executeRecent(
   const { agentId, accountId, sessionId } = target
   function guard() {
     checkRecent(scope, active)
-    if (scope.preview !== read || (before === undefined && !scope.handles.has(read.recentId))) fail()
+    if (scope.preview !== read || (before === undefined && scope.handles.get(read.recentId) !== read.target)) fail()
   }
   try {
-    const page = await remoteRecentThread(scope.cwd, agentId, sessionId, accountId, before)
+    if (scope.index && op === 'session.split') {
+      if (!split || !checkPane || !target.revision) fail()
+      const verified = await prepareResume(scope.cwd, target, q, () => { guard(); checkPane() })
+      guard()
+      delete scope.preview
+      scope.handles.delete(recentId)
+      return split(verified)
+    }
+    const page = await remoteRecentThread(scope.cwd, agentId, sessionId, accountId, before,
+      ...(target.revision ? [target.revision] : []))
     guard()
     if (!page.found) fail()
     if (op === 'thread.get') {

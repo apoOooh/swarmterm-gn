@@ -40,7 +40,7 @@ function pane(session = sessionId) {
   const layout = { type: 'leaf', id: 'a', terminalId: 't', sessionId: session, agentId: pool.provider, poolId: pool.id }
   useAppStore.setState({ workspaces: [{ id: 'w', layout } as never] })
 }
-function usage(pct: number, resetsAt = Math.floor(Date.now() / 1000) + 300) {
+function usage(pct: number, resetsAt = Math.floor(Date.now() / 1000) + 3600) {
   useAccountUsageStore.setState({ byAccount: { 'claude-code:': { at: Date.now(), fiveHour: { pct, resetsAt } } } })
 }
 describe('wrap-up runtime', () => {
@@ -68,12 +68,23 @@ describe('wrap-up runtime', () => {
     expect(rotation()).toMatchObject({ phase: 'preparing', spawnId: 'g', sessionId })
     const options = fakes.deliver.mock.calls[0][5] as HandoffDeliveryOptions
     expect(options.pool).toBe(true)
-    expect(fakes.log).toHaveBeenCalledWith('t', 'notice-armed', { folder: true })
+    expect(fakes.log).toHaveBeenCalledWith('t', 'notice-armed', { folder: true, trigger: 'threshold',
+      window: 'five-hour', pct: 95, threshold: 80, minutesUntilReset: 60 })
     expect(await options.beforePaste!()).toBe('notice')
     expect(fakes.claim).toHaveBeenCalledWith('t', 'g', sessionId, rotation()?.cycleKey)
     usage(10)
     expect(options.valid!()).toBe(false)
     expect(await options.beforePaste!()).toBeNull()
+  })
+
+  it('disarms a pending wrap-up when its source enters the reset guard', async () => {
+    tickPoolWrapup()
+    await Promise.resolve()
+    vi.setSystemTime(Date.now() + 40 * 60_000)
+    tickPoolWrapup()
+    expect(rotation()?.phase).toBe('idle')
+    expect(fakes.disarm).toHaveBeenCalledWith('t')
+    expect(fakes.deliver).not.toHaveBeenCalled()
   })
 
   it('remembers a notice that stayed in the input as its own, not the user’s draft', async () => {

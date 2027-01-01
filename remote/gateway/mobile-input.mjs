@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { history } from './mobile-fixture.mjs'
+import { history, pendingChat } from './mobile-fixture.mjs'
 
 async function open(page) {
   await page.getByText('Remote access', { exact: true }).click()
@@ -46,8 +46,7 @@ export function registerInput(mobile) {
   mobile('question form negotiates pending chat and keeps optional notes with the chosen answer', async f => {
     const { page } = f
     await page.getByText('Other pane', { exact: true }).click()
-    await page.getByRole('button', { name: 'Back to chat' }).tap()
-    await f.untilRequest(rows => rows.some(q => q.op === 'watch' && q.paneId === 'other' && q.text === 'live' && q.forms))
+    await pendingChat(f, 'other')
     Object.assign(f.snapshot.workspaces[0].panes[0], { ...menu, questionForm: {
       token: 'ask', mode: 'single', question: 'Choose a route', notes: true, other: true,
       options: [{ id: 'one', label: 'Express' }, { id: 'two', label: 'Scenic' }],

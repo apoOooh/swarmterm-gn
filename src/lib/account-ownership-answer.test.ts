@@ -63,6 +63,24 @@ function pane(opts: { respawnAt?: number; showDialog?: boolean; dialogAt?: numbe
 }
 
 describe('answerOwnershipDialog', () => {
+  it.each(['bare', 'full', 'bare then full', 'full then bare', 'wrong login', 'wrong consent', 'wrong org'])(
+    'checks wrapped ownership and consent labels against the same profile (%s)', async mode => {
+      const { deps, writes } = pane({ consent: true })
+      const email = 'personal@example.test'
+      const full = email + ' (Personal Org)'
+      const owner = mode === 'wrong login' ? 'other@example.test' : mode.startsWith('full') ? full : email
+      const share = mode === 'wrong consent' ? 'other@example.test' : mode === 'wrong org' ? email + ' (Other)' : mode.endsWith('full') ? full : email
+      const screen = deps.screen
+      deps.screen = () => screen()
+        .replace('Logged in as  me (Org)', 'Logged in as  ' + owner.replace('@', '@\n  '))
+        .replace('Copy to me (Org) and continue', 'Copy to ' + owner + ' and\n  continue')
+        .replace('session to me (Org)', 'session to ' + share.replace('example', 'exam\n  ple'))
+      deps.recipientMatches = async label => label === email || label === full
+      await answerOwnershipDialog(1, 'carried', deps)
+      expect(writes).toEqual(mode === 'wrong login' ? [] : mode.startsWith('wrong') ?
+        [KEY_DOWN, KEY_DOWN, KEY_ENTER] : [KEY_DOWN, KEY_DOWN, KEY_ENTER, KEY_UP, KEY_ENTER])
+    })
+
   it('waits for the new generation, moves to "Copy to … and continue" and confirms once', async () => {
     const { deps, writes } = pane()
     expect(await answerOwnershipDialog(1, 'carried', deps)).toMatchObject({ kind: 'answered' })
@@ -159,6 +177,63 @@ describe('answerOwnershipDialog', () => {
     const verified = pane({ dialogAt: 6 })
     verified.deps.sessionId = () => verified.deps.now() < 1600 ? undefined : 'carried'
     expect(await answerOwnershipDialog(1, 'carried', verified.deps)).toMatchObject({ kind: 'answered' })
+  })
+
+  it('waits for the new session hook when the dialog draws first, without writing until verified', async () => {
+    const { deps, writes } = pane({ consent: true })
+    deps.sessionId = () => {
+      if (deps.now() >= 2000) return 'carried'
+      expect(writes).toEqual([])
+      return undefined
+    }
+    expect(await answerOwnershipDialog(1, 'carried', deps)).toEqual({ kind: 'answered', keys: 5, consent: true })
+    expect(writes).toEqual([KEY_DOWN, KEY_DOWN, KEY_ENTER, KEY_UP, KEY_ENTER])
+  })
+
+  it('rechecks the same live selection and recipient across resize during every account check', async () => {
+    const { deps, writes } = pane({ consent: true })
+    const screen = deps.screen
+    let narrow = false
+    deps.screen = () => narrow ? screen()
+      .replaceAll('me (Org)', 'me\n    (Org)')
+      .replace('confirm · esc', 'confirm ·\n  esc') : screen()
+    deps.live = async () => { narrow = !narrow; return true }
+    expect(await answerOwnershipDialog(1, 'carried', deps)).toEqual({ kind: 'answered', keys: 5, consent: true })
+    expect(writes).toEqual([KEY_DOWN, KEY_DOWN, KEY_ENTER, KEY_UP, KEY_ENTER])
+  })
+
+  it('only rejoins a hard-wrapped organization when both labels and the pinned profile agree', async () => {
+    const org = 'VeryLongSingleWordOrganizationName'
+    for (const mode of ['same', 'changed', 'space', 'unverified']) {
+      const { deps, writes } = pane({ consent: true })
+      const original = deps.screen
+      deps.screen = () => original().replaceAll('me (Org)', `a@example.test (VeryLongSingleWord\n  OrganizationName)`)
+        .replace('session to a@example.test (VeryLongSingleWord\n  OrganizationName)', 'session to a@example.test (VeryLong\nSingleWordOrganizationName)')
+        .replace('Copy to a@example.test (VeryLongSingleWord\n', 'Copy to a@example.test (' +
+          (mode === 'changed' ? 'OtherSingleWord\n' : mode === 'space' ? 'VeryLongSingleWord ' : 'VeryLongSingleWord\n'))
+      deps.recipientMatches = async target => mode !== 'unverified' && target === `a@example.test (${org})`
+      await answerOwnershipDialog(1, 'carried', deps)
+      expect(writes).toEqual(mode === 'same' ? [KEY_DOWN, KEY_DOWN, KEY_ENTER, KEY_UP, KEY_ENTER] : [])
+    }
+  })
+
+  it.each(['Started as    other', 'Started as    another account\nNew choice', ''])('rejects a changed owner detail during resize (%s)', async detail => {
+    const { deps, writes } = pane()
+    const screen = deps.screen
+    deps.live = async () => {
+      deps.screen = () => screen().replace('Started as    another account', detail)
+      return true
+    }
+    await answerOwnershipDialog(1, 'carried', deps)
+    expect(writes).toEqual([])
+  })
+
+  it.each(['input', 'replacement', 'another session'])('revokes an early dialog while waiting for proof on %s', async mode => {
+    const { deps, writes } = pane({ typeAt: mode === 'input' ? 3 : undefined })
+    deps.sessionId = () => deps.now() >= 2000 ? 'carried' : mode === 'another session' && deps.now() >= 1200 ? 'other' : undefined
+    if (mode === 'replacement') deps.screen = () => deps.now() === 1200 ? '❯ ' : dialog(0)
+    expect(await answerOwnershipDialog(1, 'carried', deps)).toMatchObject({ kind: 'stopped' })
+    expect(writes).toEqual([])
   })
 
   it('refuses another session even when the dialog is already visible or the cursor moved', async () => {
