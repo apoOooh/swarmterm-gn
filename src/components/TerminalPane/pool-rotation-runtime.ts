@@ -540,7 +540,9 @@ function onLimit(e: AgentLimitEvent, active?: () => boolean): 'pending' | void {
   if (!e.identity) return
   const pools = useAccountPoolStore.getState()
   const pooled = pools.pools.some((p) => p.provider === 'claude-code' && p.members.includes(account))
-  if (pooled && !status) return 'pending'
+  // Only an actual pool pane waits for the pool inventory's status tick.
+  // A fixed pick on a member account shares the event's local read.
+  if (pooled && leaf.poolId && !status) return 'pending'
   if (status?.state !== 'connected' || status.identity !== e.identity) {
     if (active) void refreshClaudeEventLogin(leaf.accountId).then(() => {
       const live = findLeaf(e.terminalId)

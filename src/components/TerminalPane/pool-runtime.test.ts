@@ -833,9 +833,10 @@ describe('pool switch runtime', () => {
     expect(io.transfer).not.toHaveBeenCalled()
   })
 
-  it.each([true, false])('reads a missing fixed login locally without any usage sample or pool (pick during read %s)', async during => {
+  it.each(['before', 'during', 'after', 'member before', 'member during'])('reads a missing fixed login locally (pick %s)', async timing => {
     useAppStore.getState().setPanePool(leaf().id, undefined)
-    useAccountPoolStore.setState({ pools: [] })
+    if (!timing.startsWith('member')) useAccountPoolStore.setState({ pools: [] })
+    else io.setBlock.mockImplementationOnce(async () => { useAccountPoolStore.setState({ blocks: { a: reset } }) })
     useAgentAccountsStore.setState({ statuses: {} })
     const read = vi.spyOn(useAgentAccountsStore.getState(), 'refreshStatus').mockImplementation(async () => {
       await Promise.resolve()
@@ -844,13 +845,15 @@ describe('pool switch runtime', () => {
     })
     try {
       start()
+      if (timing.endsWith('before')) requestAccountSwitch(id(), 'b')
       limit()
       io.screen = retry('9:50pm', '\n⏵⏵ auto mode on · 4 background tasks · ← 5 agents · ↓ to manage')
-      if (during) requestAccountSwitch(id(), 'b')
-      await vi.advanceTimersByTimeAsync(6000)
+      if (timing.endsWith('during')) requestAccountSwitch(id(), 'b')
+      await flush()
+      if (timing === 'after') await vi.advanceTimersByTimeAsync(6000)
       expect(read).toHaveBeenCalledWith('claude-code', 'a', false)
       expect(read).toHaveBeenCalledOnce()
-      if (!during) requestAccountSwitch(id(), 'b')
+      if (timing === 'after') requestAccountSwitch(id(), 'b')
       await flush()
       expect(usePendingSwitchStore.getState().hold[id()]).toBe('background')
       io.screen = retry('9:50pm')

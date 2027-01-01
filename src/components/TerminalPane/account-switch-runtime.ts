@@ -411,6 +411,9 @@ async function attempt(p: PendingSwitch): Promise<void> {
       const source = !p.binding.fromIdentity
       const profile = source ? p.from : p.to
       await refreshClaudeEventLogin(profile)
+      // Let a limit waiting on the same read register its cutoff first,
+      // including when the desktop selection initiated the read.
+      await Promise.resolve()
       if (accountSwitchDeps.current(p)) {
         const login = useAgentAccountsStore.getState().statuses[accountUsageKey(p.agentId, profile)]
         if (!accountSwitchDeps.bindingValid?.(p) || login?.state !== 'connected' || !login.identity) {
