@@ -46,6 +46,8 @@ export interface PoolRotation {
   spawnId?: string
   trigger?: RotationTrigger
   reason?: RotationReason
+  /** Epoch ms of the source block, even if a held move wakes after expiry. */
+  limitUntil?: number
   /** `${account ?? ''}|${window}|${resetsAt ?? 'none'}`: one notice and one
    *  rotation per cycle. */
   cycleKey?: string

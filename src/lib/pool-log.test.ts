@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { poolErrorClass, poolLogLine } from './pool-log'
+import { poolErrorClass, poolLogLine, rotationLog } from './pool-log'
 
 describe('poolLogLine', () => {
+  it('only logs the trigger and numeric usage, never the source or a cycle key', () => {
+    const r = { trigger: 'threshold' as const, fromAccount: 'profile@example.test', cycleKey: 'secret',
+      reason: { window: 'five-hour' as const, pct: 89, threshold: 85, resetsAt: 2000, identity: 'secret' } }
+    expect(rotationLog(r, 800_000)).toEqual({ trigger: 'threshold', window: 'five-hour', pct: 89, threshold: 85, minutesUntilReset: 20 })
+    expect(rotationLog(r, 2_500_000).minutesUntilReset).toBe(0)
+  })
   it('is one short JSON line with the pane prefix only', () => {
     const line = poolLogLine('85238ece-1111-2222', 'held', { hold: 'subagents', n: 2 })
     expect(JSON.parse(line)).toEqual({ pane: '85238ece', event: 'held', hold: 'subagents', n: 2 })

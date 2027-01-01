@@ -34,17 +34,17 @@ function check(over: Partial<ArmCheck> = {}): ArmCheck {
 
 describe('crossedWindow', () => {
   it('reports the five-hour window first, then the weekly one', () => {
-    expect(crossedWindow({ fiveHour: { pct: 80, resetsAt: RESET }, at: NOW }, 80, NOW)).toEqual({ window: 'five-hour', resetsAt: RESET })
-    expect(crossedWindow({ fiveHour: { pct: 10 }, sevenDay: { pct: 90, resetsAt: RESET }, at: NOW }, 80, NOW)).toEqual({ window: 'seven-day', resetsAt: RESET })
+    expect(crossedWindow({ fiveHour: { pct: 80, resetsAt: RESET }, at: NOW }, pool, NOW)).toEqual({ window: 'five-hour', resetsAt: RESET, pct: 80, threshold: 80 })
+    expect(crossedWindow({ fiveHour: { pct: 10 }, sevenDay: { pct: 90, resetsAt: RESET }, at: NOW }, { ...pool, weeklyThreshold: 88 }, NOW)).toEqual({ window: 'seven-day', resetsAt: RESET, pct: 90, threshold: 88 })
   })
   it('ignores windows below the threshold, expired or invalid', () => {
-    expect(crossedWindow({ fiveHour: { pct: 79, resetsAt: RESET }, at: NOW }, 80, NOW)).toBeUndefined()
-    expect(crossedWindow({ fiveHour: { pct: 99, resetsAt: NOW / 1000 - 1 }, at: NOW }, 80, NOW)).toBeUndefined()
-    expect(crossedWindow({ fiveHour: { pct: 120 }, at: NOW }, 80, NOW)).toBeUndefined()
-    expect(crossedWindow(undefined, 80, NOW)).toBeUndefined()
+    expect(crossedWindow({ fiveHour: { pct: 79, resetsAt: RESET }, at: NOW }, pool, NOW)).toBeUndefined()
+    expect(crossedWindow({ fiveHour: { pct: 99, resetsAt: NOW / 1000 - 1 }, at: NOW }, pool, NOW)).toBeUndefined()
+    expect(crossedWindow({ fiveHour: { pct: 120 }, at: NOW }, pool, NOW)).toBeUndefined()
+    expect(crossedWindow(undefined, pool, NOW)).toBeUndefined()
   })
   it('counts a full window without a reported reset', () => {
-    expect(crossedWindow({ fiveHour: { pct: 90, resetsAt: null }, at: NOW }, 80, NOW)).toEqual({ window: 'five-hour', resetsAt: undefined })
+    expect(crossedWindow({ fiveHour: { pct: 90, resetsAt: null }, at: NOW }, pool, NOW)).toEqual({ window: 'five-hour', resetsAt: undefined, pct: 90, threshold: 80 })
   })
 })
 
@@ -59,6 +59,20 @@ describe('lookupWithout', () => {
 })
 
 describe('shouldArm', () => {
+  it('skips near resets inclusively without hiding a second qualifying window', () => {
+    const due = NOW / 1000 + 20 * 60
+    const arm = (five: number, seven: number) => shouldArm(check({
+      usage: { at: NOW, fiveHour: { pct: 91, resetsAt: five }, sevenDay: { pct: seven, resetsAt: RESET } }
+    }))
+    expect(arm(due + 1, 94)).toEqual({ cycleKey: `|five-hour|${due + 1}` })
+    expect(arm(due, 94)).toBeNull()
+    expect(arm(due, 95)).toEqual({ cycleKey: `|seven-day|${RESET}` })
+    expect(shouldArm(check({
+      rotation: { ...initialRotation('p', null, NOW), lastNoticeCycle: `|five-hour|${due}`, lastRotationCycle: `|seven-day|${RESET}` },
+      usage: { at: NOW, fiveHour: { pct: 91, resetsAt: due }, sevenDay: { pct: 95, resetsAt: RESET } }
+    }))).toBeNull()
+  })
+
   it('arms once a window crosses the threshold and another member is usable', () => {
     expect(shouldArm(check())).toEqual({ cycleKey: `|five-hour|${RESET}` })
   })
@@ -111,7 +125,7 @@ describe('shouldArm', () => {
 describe('armVerdict (SWA-119)', () => {
   const KEY = `|five-hour|${RESET}`
   it('arms when a next member exists', () => {
-    expect(armVerdict(check())).toEqual({ kind: 'arm', cycleKey: KEY })
+    expect(armVerdict(check())).toMatchObject({ kind: 'arm', cycleKey: KEY })
   })
   it('reports stuck when every other member is full, with the earliest reset', () => {
     expect(armVerdict(check({ lookup: lookupOf({ '': full, b: full, c: full }) }))).toEqual({ kind: 'stuck', cycleKey: KEY, earliestFree: RESET * 1000 })

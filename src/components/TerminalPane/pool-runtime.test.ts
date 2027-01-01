@@ -54,7 +54,7 @@ vi.mock('react', async original => ({
   ...await original<typeof import('react')>(),
   useEffect: (mount: () => () => void) => stops.push(mount())
 }))
-vi.mock('@/tauri/terminal', () => ({ writeTerminalChecked: io.write, isTerminalAgentAlive: async () => true }))
+vi.mock('@/tauri/terminal', () => ({ writeTerminalChecked: io.write, isTerminalAgentAlive: async () => true, terminalBackgroundWork: async () => '' }))
 
 function view() {
   const rows = io.screen.split('\n')
@@ -451,8 +451,132 @@ describe('pool switch runtime', () => {
     const resetsAt = NOW / 1000 + 3600
     useAccountUsageStore.setState({ byAccount: { 'claude-code:a': { at: NOW, identity: loginA, fiveHour: { pct: 95, resetsAt } } } })
     rotations().setPhase(id(), 'preparing', { trigger: 'threshold', cycleKey: `a|five-hour|${resetsAt}`,
+      reason: { window: 'five-hour', pct: 95, threshold: 90, resetsAt },
       sessionId: 's', spawnId: 'old', fromAccount: 'a', handoffDir: 'C:/handoffs/s' }, NOW - ageMs)
   }
+
+  it.each(['before queue', 'while held', 'during copy'])('checks the source reset guard %s', async stage => {
+    start()
+    preparing(NOTICE_FALLBACK_MS + 1)
+    const boundary = NOW + 40 * 60_000
+    if (stage === 'before queue') vi.setSystemTime(boundary)
+    if (stage === 'during copy') io.transfer.mockImplementationOnce(async () => { vi.setSystemTime(boundary); return true })
+    io.draft = stage === 'while held'
+    tickPoolRotations()
+    await flush()
+    if (stage === 'while held') {
+      vi.setSystemTime(boundary)
+      tickPoolRotations()
+    }
+    if (stage === 'before queue') expect(events()).not.toContain('queued')
+    else {
+      const reason = { trigger: 'threshold', window: 'five-hour', pct: 95, threshold: 90 }
+      expect(io.log).toHaveBeenCalledWith(id(), 'queued', expect.objectContaining({ ...reason, minutesUntilReset: 60 }))
+      expect(io.log).toHaveBeenCalledWith(id(), 'dropped', { ...reason, minutesUntilReset: 20, reason: 'source-reset' })
+    }
+    expect(io.transfer).toHaveBeenCalledTimes(stage === 'during copy' ? 1 : 0)
+    expect(pending()).toBeUndefined()
+    expect(current()?.phase).toBe('idle')
+    expect(leaf().accountId).toBe('a')
+  })
+
+  it.each(['stay', 'restart', 'weekly high', 'already working', 'weekly later'])('guards an imminent hard limit with a free target (%s)', async mode => {
+    const reset = NOW + 20 * 60_000
+    useAccountUsageStore.setState({ byAccount: {
+      'claude-code:a': { at: NOW, identity: loginA, fiveHour: { pct: 100, resetsAt: reset / 1000 },
+        sevenDay: { pct: mode === 'weekly high' ? 95 : 94, resetsAt: NOW / 1000 + 86_400 } },
+      'claude-code:b': { at: NOW, fiveHour: { pct: 10 }, sevenDay: { pct: 10 } }
+    } })
+    useAgentAccountsStore.setState(s => ({ statuses: { ...s.statuses, 'claude-code:b': { state: 'connected' } } }))
+    useAccountPoolStore.setState({ blocks: { a: reset } })
+    start()
+    limit()
+    await flush()
+    if (mode === 'weekly high') {
+      expect(leaf().accountId).toBe('b')
+      expect(io.log).toHaveBeenCalledWith(id(), 'switched', { waitedS: 0, trigger: 'hard-limit',
+        window: 'seven-day', pct: 95, threshold: 95, minutesUntilReset: 1440 })
+      return
+    }
+    expect(current()).toMatchObject({ phase: 'waiting-reset', resumeAt: reset + RESET_GRACE_MS, trigger: 'hard-limit' })
+    if (mode === 'restart') {
+      stop()
+      rotations().drop(id())
+      useAccountUsageStore.setState(s => ({ byAccount: { 'claude-code:b': s.byAccount['claude-code:b'] } }))
+      start()
+      session()
+    }
+    if (mode === 'weekly later') {
+      useAccountUsageStore.setState({ byAccount: { 'claude-code:a': { at: NOW, identity: loginA,
+        sevenDay: { pct: 96, resetsAt: NOW / 1000 + 86_400 } } } })
+      await wake()
+      vi.setSystemTime(NOW + RESET_GRACE_MS)
+      await wake()
+      tickPoolRotations()
+      await flush()
+      expect(leaf().accountId).toBe('b')
+      expect(current()?.reason).toMatchObject({ window: 'seven-day', pct: 96 })
+      return
+    }
+    if (mode === 'already working') {
+      agent('working', NOW + 100)
+      agent('idle', NOW + 200)
+    }
+    await wake()
+    expect(current()?.resumeAt).toBe(reset + RESET_GRACE_MS)
+    vi.setSystemTime(reset + RESET_GRACE_MS)
+    await wake()
+    expect(io.transfer).not.toHaveBeenCalled()
+    expect(leaf().accountId).toBe('a')
+    expect(io.deliver).toHaveBeenCalledTimes(mode === 'already working' ? 0 : 1)
+  })
+
+  it.each([84, 85])('compares a near weekly hard limit against the five-hour threshold (%s)', async pct => {
+    const reset = NOW + 19 * 60_000
+    useAccountPoolStore.setState({ pools: [{ ...pool, threshold: 85 }], blocks: { a: reset } })
+    useAccountUsageStore.setState({ byAccount: { 'claude-code:a': { at: NOW, identity: loginA,
+      fiveHour: { pct, resetsAt: NOW / 1000 + 7200 }, sevenDay: { pct: 100, resetsAt: reset / 1000 } } } })
+    start()
+    io.limit.forEach(cb => cb({ terminalId: id(), spawnId: io.spawn, sessionId: 's', atMs: NOW, window: 'weekly', identity: loginA }))
+    await flush()
+    if (pct === 84) {
+      expect(current()).toMatchObject({ phase: 'waiting-reset', resumeAt: reset + RESET_GRACE_MS })
+      expect(io.transfer).not.toHaveBeenCalled()
+    } else {
+      expect(current()).toMatchObject({ phase: 'switching', reason: { window: 'five-hour', threshold: 85, pct } })
+    }
+  })
+
+  it.each(['changed', 'both'])('revalidates both windows during a hold (%s)', async mode => {
+    start()
+    preparing(NOTICE_FALLBACK_MS + 1)
+    io.draft = true
+    tickPoolRotations()
+    await flush()
+    if (mode === 'changed') useAccountUsageStore.setState({ byAccount: {} })
+    else {
+      vi.setSystemTime(NOW + 40 * 60_000)
+      useAccountUsageStore.setState({ byAccount: { 'claude-code:a': { at: NOW, identity: loginA,
+        fiveHour: { pct: 95, resetsAt: NOW / 1000 + 3600 }, sevenDay: { pct: 97, resetsAt: NOW / 1000 + 86_400 } } } })
+    }
+    io.draft = false
+    tickAccountSwitches()
+    await flush()
+    if (mode === 'changed') {
+      expect(io.log).toHaveBeenCalledWith(id(), 'dropped', expect.objectContaining({ reason: 'outdated' }))
+      expect(io.transfer).not.toHaveBeenCalled()
+    } else {
+      expect(leaf().accountId).toBe('b')
+      expect(io.log).toHaveBeenCalledWith(id(), 'switched', expect.objectContaining({ window: 'seven-day', threshold: 95, pct: 97 }))
+      session()
+      agent('idle')
+      await flush()
+      tickPoolRotations()
+      expect(current()).toMatchObject({ phase: 'idle', reason: { window: 'seven-day', pct: 97 },
+        lastRotationCycle: `a|seven-day|${NOW / 1000 + 86_400}` })
+      expect(io.transfer).toHaveBeenCalledOnce()
+    }
+  })
 
   it('records and announces a switch although the respawn resets the detector first', async () => {
     start()
@@ -793,7 +917,7 @@ describe('pool switch runtime', () => {
 
 describe('pool wait runtime', () => {
   it('does not rearm consumed work when a queued hard-limit move falls back to a later reset wait', async () => {
-    useAccountPoolStore.setState({ blocks: { a: NOW + 60_000 } })
+    useAccountPoolStore.setState({ blocks: { a: NOW + 3_600_000 } })
     start()
     io.draft = true
     limit()
@@ -808,7 +932,7 @@ describe('pool wait runtime', () => {
     expect(current()?.phase).toBe('waiting-reset')
     expect(savedWait()).toMatchObject({ hardLimit: true, continuedAt: NOW + 100, waitingSince: NOW + 1000 })
     io.draft = false
-    vi.setSystemTime(NOW + 60_000 + RESET_GRACE_MS)
+    vi.setSystemTime(NOW + 3_600_000 + RESET_GRACE_MS)
     await wake()
     expect(current()?.phase).toBe('idle')
     expect(io.deliver).not.toHaveBeenCalled()
@@ -1016,7 +1140,7 @@ describe('pool wait runtime', () => {
 
   it('drops a queued post-wait switch if its source login changes before the copy', async () => {
     login('a', 'first')
-    useAccountPoolStore.setState({ blocks: { a: NOW + 300_000, b: NOW + 60_000 } })
+    useAccountPoolStore.setState({ blocks: { a: NOW + 3_600_000, b: NOW + 60_000 } })
     start()
     tickPoolRotations()
     limit()

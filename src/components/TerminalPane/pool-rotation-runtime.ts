@@ -1,16 +1,18 @@
 import { useEffect } from 'react'
-import type { PendingSwitch } from '@/lib/account-switch'
+import type { PendingSwitch, SourceDrop } from '@/lib/account-switch'
 import type { SwitchOutcome } from '@/lib/account-switch-runner'
 import { accountLabel, defaultAccountLabel } from '@/lib/agent-accounts'
-import { blockKey, memberAvailability, nextPoolAccount, type MemberLookup } from '@/lib/account-pool'
+import { blockKey, memberAvailability, nextPoolAccount, weeklyThreshold, type MemberLookup } from '@/lib/account-pool'
 import { accountUsageKey, usageWindow } from '@/lib/account-usage'
 import { deliverHandoffBrief } from '@/lib/handoff-delivery'
 import { collectLeaves } from '@/lib/layout-tree'
 import { playChime } from '@/lib/notification-sound'
 import { continuePromptFor, verifiedContinuePrompt } from '@/lib/pool-continue'
 import { rotationAlerts, rotationEntry, rotationTitle, type RotationEvent } from '@/lib/pool-notify'
-import { isSkipped, type MemberId, type PoolRotation } from '@/lib/pool-rotation'
-import { crossedWindow, usageCycleKey } from '@/lib/pool-wrapup'
+import { rotationLog } from '@/lib/pool-log'
+import { isSkipped, type MemberId, type PoolRotation, type RotationReason } from '@/lib/pool-rotation'
+import { RESET_GRACE_MS } from '@/lib/pool-wait'
+import { crossedWindow, SOURCE_RESET_GUARD_MS, usageCycleKey } from '@/lib/pool-wrapup'
 import { canContinue, livePoolProcess, memberIdentity, nativeRetry, poolById, poolInventoryReady, suppressionEnd } from './pool-runtime-binding'
 import {
   afterSkippedTarget,
@@ -88,11 +90,52 @@ function pruneFixedLimits(): void {
   for (const id of fixedLimits.keys()) if (!currentFixedLimit(id, Date.now())) fixedLimits.delete(id)
 }
 
-function liveThreshold(r: PoolRotation, pool: AccountPool, now: number): boolean {
-  if (r.trigger !== 'threshold') return true
-  const usage = currentMemberLookup(pool)(r.fromAccount)?.usage
-  const hit = crossedWindow(usage, pool.threshold, now)
-  return !!hit && usageCycleKey(r.fromAccount, hit, usage) === r.cycleKey
+// The persisted account block only has a deadline. Enrich it from an
+// authenticated event when available, never guess a window from its length.
+const limitWindows = new Map<MemberId, { until: number; identity: string; window: AgentLimitEvent['window'] }>()
+
+function blockReason(pool: AccountPool, account: MemberId, until: number): RotationReason | undefined {
+  const event = limitWindows.get(account)
+  if (!event || event.until !== until || event.identity !== memberIdentity(account)) return
+  const weekly = event.window === 'weekly'
+  return { window: weekly ? 'seven-day' : 'five-hour', pct: 100,
+    threshold: weekly ? weeklyThreshold(pool) : pool.threshold, resetsAt: until / 1000 }
+}
+
+/** Re-read both windows before queueing and at every transfer gate. A
+ *  near block can still leave another window requiring a move. A stopped
+ *  hard limit owes its pane a continuation, a threshold alone does not. */
+function sourceVerdict(r: PoolRotation, pool: AccountPool, now: number): {
+  reason?: RotationReason; cycleKey?: string; stop?: SourceDrop | number
+} {
+  if (!r.trigger || r.trigger === 'manual' || r.confirmedTarget !== undefined) return {}
+  const own = currentMemberLookup(pool)(r.fromAccount)
+  const hit = crossedWindow(own?.usage, pool, now)
+  if (r.trigger === 'threshold') {
+    if (hit && usageCycleKey(r.fromAccount, hit, own?.usage) === r.cycleKey) return { reason: hit }
+    if (r.reason?.resetsAt && r.reason.resetsAt * 1000 <= now + SOURCE_RESET_GUARD_MS) {
+      if (hit && hit.window !== r.reason.window) return { reason: hit, cycleKey: usageCycleKey(r.fromAccount, hit, own?.usage) }
+      return { stop: 'source-reset' }
+    }
+    return { stop: 'outdated' }
+  }
+  const until = own?.blockedUntil ?? r.limitUntil
+  if (until !== undefined && until <= now + SOURCE_RESET_GUARD_MS) {
+    if (hit) return { reason: hit }
+    return { stop: until }
+  }
+  return { reason: (until ? blockReason(pool, r.fromAccount, until) : undefined) ?? hit ?? r.reason }
+}
+
+/** Reuse the delivered handoff when the other limit still warrants a
+ *  rotation. Keep the queue, switch log and phone on the same live reason. */
+function refreshSource(terminalId: string, r: PoolRotation, pool: AccountPool, now: number): SourceDrop | number | undefined {
+  const { stop, reason, cycleKey } = sourceVerdict(r, pool, now)
+  if (r.phase === 'waiting-idle' && reason && (cycleKey || reason.window !== r.reason?.window ||
+      reason.pct !== r.reason.pct || reason.threshold !== r.reason.threshold || reason.resetsAt !== r.reason.resetsAt)) {
+    usePoolRotationStore.getState().patch(terminalId, { reason, ...(cycleKey && { cycleKey, lastRotationCycle: cycleKey }) })
+  }
+  return stop
 }
 
 /** Recheck before each deferred write. A pane id can survive both a
@@ -204,17 +247,50 @@ function queue(terminalId: string, target: MemberId): void {
 /** Drops a queued POOL switch of the pane; a user's own pick is never touched.
  *  `superseded` = the decider chose another step, `outdated` = the pane's
  *  session, process, login or usage window changed, `left-pool`. */
-export function dropPoolPending(terminalId: string, reason: 'superseded' | 'outdated' | 'left-pool'): void {
+export function dropPoolPending(terminalId: string, reason: 'superseded' | 'left-pool' | SourceDrop): void {
   const pending = usePendingSwitchStore.getState()
   if (pending.byId[terminalId]?.source !== 'pool') return
-  poolLog(terminalId, 'dropped', { reason })
+  poolLog(terminalId, 'dropped', { reason, ...rotationLog(usePoolRotationStore.getState().get(terminalId)) })
   pending.drop(terminalId)
 }
 
-function apply(terminalId: string, action: RotationAction, current: MemberId): void {
+function stopAtSource(terminalId: string, r: PoolRotation, pool: AccountPool, stop: SourceDrop | number, now: number): void {
+  const store = usePoolRotationStore.getState()
+  dropPoolPending(terminalId, typeof stop === 'number' ? 'source-reset' : stop)
+  if (typeof stop !== 'number') {
+    store.reset(terminalId, r.fromAccount)
+    return
+  }
+  const patch = { ...r, target: undefined, resumeAt: stop + RESET_GRACE_MS,
+    waitMode: r.waitMode ?? pool.whenExhausted, waitingSince: r.waitingSince ?? now }
+  if (r.phase === 'waiting-reset') store.patch(terminalId, patch)
+  else store.setPhase(terminalId, 'waiting-reset', patch)
+}
+
+function apply(terminalId: string, action: RotationAction, current: MemberId, limitUntil?: number): void {
   const store = usePoolRotationStore.getState()
   const r = store.get(terminalId)
   if (r === undefined) return
+  if (action.kind === 'queue' || action.kind === 'wait-reset') {
+    const now = Date.now()
+    const pool = poolById(r.poolId)
+    if (!pool) return
+    const patch = action.patch
+    if (patch.trigger === 'blocked' || patch.trigger === 'hard-limit') {
+      patch.limitUntil = limitUntil ?? useAccountPoolStore.getState().blocks[blockKey(current)]
+      patch.reason = patch.limitUntil ? blockReason(pool, current, patch.limitUntil) : undefined
+    }
+    const next = { ...r, ...patch, fromAccount: current }
+    const verdict = sourceVerdict(next, pool, now)
+    if (verdict.stop !== undefined) {
+      const leaf = findLeaf(terminalId)
+      stopAtSource(terminalId, { ...next, sessionId: leaf?.sessionId ?? leaf?.resumeSessionId,
+        spawnId: getTerminalSpawnId(terminalId), fromIdentity: memberIdentity(current) }, pool, verdict.stop, now)
+      return
+    }
+    patch.reason = verdict.reason
+    if (verdict.cycleKey) patch.cycleKey = patch.lastRotationCycle = verdict.cycleKey
+  }
   switch (action.kind) {
     case 'none':
       return
@@ -297,7 +373,7 @@ function upkeep(terminalId: string, r: PoolRotation, now: number): void {
   const lookup = currentMemberLookup(pool)
   const stateOf = (m: MemberId) => {
     const input = lookup(m)
-    return input && memberAvailability(input, pool.threshold, now).state
+    return input && memberAvailability(input, pool, now).state
   }
   const patch: Partial<PoolRotation> = {}
   if (r.leftAccounts.length > 0) {
@@ -326,10 +402,18 @@ function tickPane(terminalId: string, now = Date.now()): void {
   if ((r.phase === 'preparing' || r.phase === 'waiting-idle') &&
       (r.sessionId !== (leaf.sessionId ?? leaf.resumeSessionId) || r.spawnId !== getTerminalSpawnId(terminalId) ||
        (r.fromIdentity && r.fromIdentity !== memberIdentity(s.current)) ||
-       r.fromAccount !== s.current || (!s.currentBlockedUntil && !liveThreshold(r, poolById(r.poolId)!, now)))) {
+       r.fromAccount !== s.current)) {
     dropPoolPending(terminalId, 'outdated')
     usePoolRotationStore.getState().reset(terminalId, s.current)
     return
+  }
+  if (r.phase === 'waiting-idle' || (r.phase === 'preparing' && !s.currentBlockedUntil)) {
+    const pool = poolById(r.poolId)!
+    const stop = refreshSource(terminalId, r, pool, now)
+    if (stop !== undefined) {
+      stopAtSource(terminalId, r, pool, stop, now)
+      return
+    }
   }
   let action = decideRotation(s)
   // Only an eligible move off a live block may consume this evidence. Use
@@ -401,6 +485,12 @@ function onSwitchOutcome(p: PendingSwitch, outcome: SwitchOutcome): void {
         store.reset(p.terminalId, p.to ?? null)
         return
       }
+      if (outcome.reason === 'source-reset' || outcome.reason === 'outdated') {
+        const pool = poolById(r.poolId)
+        if (pool) stopAtSource(p.terminalId, r, pool, sourceVerdict(r, pool, now).stop ?? outcome.reason, now)
+        else store.reset(p.terminalId)
+        return
+      }
       if (outcome.reason === 'target-unavailable' && r.skipped.includes(p.to ?? null)) {
         // Skipped by the user while queued (`targetOk` refuses skipped
         // members): a choice, not a failed target, so the one re-pick stays
@@ -412,7 +502,7 @@ function onSwitchOutcome(p: PendingSwitch, outcome: SwitchOutcome): void {
       if (outcome.reason === 'target-unavailable') {
         if (r.confirmedTarget !== undefined) break
         const pool = poolById(r.poolId)
-        if (!pool || !liveThreshold(r, pool, now)) {
+        if (!pool) {
           store.reset(p.terminalId)
           return
         }
@@ -475,6 +565,9 @@ function onLimit(e: AgentLimitEvent, active?: () => boolean): 'pending' | void {
     useSubagentStore.getState().noteLimit(e.terminalId, generation, e.atMs)
   }
   const existing = pools.blocks[blockKey(account)]
+  if (pooled && (existing === undefined || existing <= until)) {
+    limitWindows.set(account, { until, identity: e.identity, window: e.window })
+  }
   if (pooled && (existing === undefined || existing < until)) {
     void pools.setBlock(account, until, e.identity).catch((err) => console.warn('account pool block failed', err))
   }
@@ -498,12 +591,17 @@ function onLimit(e: AgentLimitEvent, active?: () => boolean): 'pending' | void {
     // later cut-off can give the same wait another continuation to send.
     if (r.continued && e.atMs <= (r.continuedAt ?? r.waitingSince ?? r.phaseAt)) return
     const key = limitCycleKey(account, blockedUntil)
-    usePoolRotationStore.getState().patch(e.terminalId, { trigger: 'hard-limit', cycleKey: key, lastRotationCycle: key,
-      waitingSince: e.atMs, continued: false, continuedAt: undefined, handoffs: r.handoffs === 'written' ? 'written' : 'none' })
+    const pool = poolById(leaf.poolId)!
+    const next: PoolRotation = { ...r, trigger: 'hard-limit', cycleKey: key, lastRotationCycle: key,
+      limitUntil: blockedUntil, reason: blockReason(pool, account, blockedUntil),
+      waitingSince: e.atMs, continued: false, continuedAt: undefined, handoffs: r.handoffs === 'written' ? 'written' : 'none' }
+    const verdict = sourceVerdict(next, pool, now)
+    if (verdict.stop !== undefined) stopAtSource(e.terminalId, next, pool, verdict.stop, now)
+    else usePoolRotationStore.getState().patch(e.terminalId, { ...next, reason: verdict.reason })
     return
   }
   const s = snapshotFor(e.terminalId, r, now)
-  if (s !== undefined) apply(e.terminalId, decideHardLimit({ ...s, currentBlockedUntil: blockedUntil }, blockedUntil), s.current)
+  if (s !== undefined) apply(e.terminalId, decideHardLimit({ ...s, currentBlockedUntil: blockedUntil }, blockedUntil), s.current, blockedUntil)
 }
 
 function switchNow(terminalId: string, expected?: MemberId): void {
@@ -530,7 +628,7 @@ function switchNow(terminalId: string, expected?: MemberId): void {
  *  move at all; a member the user skipped since is not a target either. The
  *  leaf's own `poolId` is the live truth: the rotation entry outlives a
  *  "Leave pool" until the next wrap-up tick drops it. */
-function targetOk(p: PendingSwitch): boolean {
+function targetOk(p: PendingSwitch): boolean | SourceDrop {
   const r = usePoolRotationStore.getState().get(p.terminalId)
   const id = p.joinPoolId ?? p.poolId
   const pool = id && poolById(id)
@@ -540,9 +638,13 @@ function targetOk(p: PendingSwitch): boolean {
   if (!pool.members.includes(to) || leaf.agentId !== pool.provider || leaf.accountId !== p.from) return false
   if (!p.joinPoolId && (!r || r.poolId !== id || r.phase !== 'waiting-idle' || r.paused || r.target !== to ||
       (r.fromIdentity && r.fromIdentity !== memberIdentity(p.from ?? null)) ||
-      r.skipped.includes(to) || !pool.members.includes(p.from ?? null) || !liveThreshold(r, pool, Date.now()))) return false
+      r.skipped.includes(to) || !pool.members.includes(p.from ?? null))) return false
+  if (!p.joinPoolId && r) {
+    const stop = refreshSource(p.terminalId, r, pool, Date.now())
+    if (stop !== undefined) return typeof stop === 'number' ? 'source-reset' : stop
+  }
   const input = currentMemberLookup(pool)(to)
-  return input !== undefined && memberAvailability(input, pool.threshold, Date.now()).state !== 'unavailable'
+  return input !== undefined && memberAvailability(input, pool, Date.now()).state !== 'unavailable'
 }
 
 /** A pool switch off an account that hit its hard limit, or is blocked:
@@ -589,6 +691,7 @@ export function startPoolRotationRuntime(): () => void {
   })
   const timer = window.setInterval(() => {
     pruneFixedLimits()
+    for (const [member, event] of limitWindows) if (event.until <= Date.now()) limitWindows.delete(member)
     for (const id of lastWorkAt.keys()) if (!useAgentStateStore.getState().byId[id]) lastWorkAt.delete(id)
     for (const [key, { event, expires }] of deferred) {
       if (Date.now() >= expires || onLimit(event, active) !== 'pending') deferred.delete(key)
@@ -632,6 +735,7 @@ export function startPoolRotationRuntime(): () => void {
     unsubscribeBlocks()
     unsubscribePanes()
     fixedLimits.clear()
+    limitWindows.clear()
     lastWorkAt.clear()
     unsubscribe()
     setPoolSwitchObserver(undefined)
