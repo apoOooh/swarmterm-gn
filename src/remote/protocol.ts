@@ -1,5 +1,6 @@
 export const RECENT_SCAN_INTERVAL_MS = 3000
 export const RECENT_TTL_MS = 120000
+export const MAX_RESUME_SEARCH = 160
 export const ATTACHMENT_CHUNK_BYTES = 65536
 export const ATTACHMENT_BYTES = 8 * 1024 * 1024
 export const ATTACHMENT_COUNT = 4
@@ -100,6 +101,9 @@ export type Request = {
     | 'session.get'
   workspaceId?: string
   forSplit?: boolean
+  /** Presence requests the all-profile picker. Only opaque account and
+   *  continuation handles issued by the PC are accepted. */
+  resumeQuery?: ResumeQuery
   recentId?: string
   paneId?: string
   generation?: string
@@ -398,7 +402,22 @@ export type Message = {
   activity?: Activity
 }
 export type Page = { messages: Message[]; older?: string; truncated: boolean; found: boolean; /** Not written yet, rather than unavailable. */ absent?: boolean }
-export type Recent = { account?: string; id: string; name: string; agent: string; updatedAtMs: number }
+export type ResumeQuery = { agent?: string; account?: string; search?: string; cursor?: string; refresh?: true }
+export type ResumeProgress = { cursor?: string; scanned: number; skipped: number; complete: boolean }
+export type Recent = {
+  id: string
+  name: string
+  agent: string
+  updatedAtMs: number
+  /** Verified owner or the only independent copy. */
+  account?: string
+  /** Launch handles with a verified copy, including shared stores. */
+  accounts?: string[]
+  shared?: boolean
+  transferable?: boolean
+  open?: { workspaceId: string; paneId: string; generation: string }
+  unavailable?: string
+}
 export type AgentNode = {
   id: string
   parent?: string
@@ -446,6 +465,7 @@ export type Response = {
   settled?: NoticeCheck
   desktopVersion?: string
   splitResumeAvailable?: boolean
+  resumeCatalogAvailable?: boolean
   settingsAvailable?: boolean
   settings?: {
     revision: string
@@ -474,6 +494,7 @@ export type Response = {
   launch?: LaunchAgent[]
   created?: { workspaceId: string; paneId: string }
   recent?: Recent[]
+  resumeProgress?: ResumeProgress
   page?: Page
   tool?: ToolDetail
   matches?: FileMatch[]
