@@ -25,6 +25,14 @@ export type RotationTrigger = 'threshold' | 'hard-limit' | 'blocked' | 'manual'
 /** Account ids as in the pool: `null` = the default profile. */
 export type MemberId = string | null
 
+/** Source window, with the same epoch seconds as the usage sample. */
+export interface RotationReason {
+  window: 'five-hour' | 'seven-day'
+  pct?: number
+  threshold: number
+  resetsAt?: number
+}
+
 export interface PoolRotation {
   poolId: string
   phase: RotationPhase
@@ -37,6 +45,7 @@ export interface PoolRotation {
   sessionId?: string
   spawnId?: string
   trigger?: RotationTrigger
+  reason?: RotationReason
   /** `${account ?? ''}|${window}|${resetsAt ?? 'none'}`: one notice and one
    *  rotation per cycle. */
   cycleKey?: string
@@ -135,6 +144,7 @@ export function resetRotation(r: PoolRotation, now: number, fromAccount: MemberI
     suppressedUntil: r.suppressedUntil,
     lastRotationCycle: r.lastRotationCycle,
     lastSwitchedAt: r.lastSwitchedAt,
+    reason: r.reason,
     sessionId: r.sessionId,
     spawnId: r.spawnId
   }
