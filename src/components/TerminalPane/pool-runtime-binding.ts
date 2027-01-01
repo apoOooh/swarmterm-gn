@@ -56,5 +56,5 @@ export function canContinue(poolId: string, member: MemberId, identity?: string)
 export function nativeRetry(id: string): boolean {
   const input = getRemoteInput(id)
   return !!input?.composer && !input.menu &&
-    claudeRetryFooter(afterLastHorizontalRule(readScreenText(id, true)).split('\n'))
+    (input.retry === true || claudeRetryFooter(afterLastHorizontalRule(readScreenText(id, true)).split('\n')))
 }
