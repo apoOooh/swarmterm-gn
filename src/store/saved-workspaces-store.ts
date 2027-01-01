@@ -13,6 +13,7 @@ import { inspectSavedWorkspace } from '@/tauri/sessions'
 import { getDetachedPanes, getTerminalHostSettings, keepDetachedPanes, releaseDetachedPanes, type DetachedPane } from '@/tauri/terminal-host'
 import { reattachResolver, savedPaneIds } from '@/lib/host-reattach'
 import { adoptFreshPanes } from '@/lib/boot-adoption'
+import { useBootPanes } from '@/lib/boot-panes'
 import { collectLeaves } from '@/lib/layout-tree'
 import { useAppStore } from './app-store'
 import { useTerminalPrefStore } from './terminal-pref-store'
@@ -129,6 +130,7 @@ export async function prepareWorkspaceHandoff(expected: [string, string][]) {
     commit: () => {
       if (handoff !== transfer) return
       handoff = undefined
+      useBootPanes.setState({ spawns: new Map(expected) })
       const saved = useSavedWorkspacesStore.getState()
       if (saved.writable) { persist(saved.entries); rememberTabs() }
       if (sync) recordSession()

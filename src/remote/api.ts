@@ -2,6 +2,8 @@ import { clearQuestionForms, deliverQuestion, forgetQuestion, legacyCommit, ques
 import { clearControls, taskControl } from './task-control'
 import { clearTaskSample, readTasks } from './tasks'
 import { useAppStore, visibleLeaves } from '@/store/app-store'
+import { beforeSignIn } from '@/lib/boot-panes'
+import { moveToDesktop } from '@/lib/desktop-move'
 import { usePendingSwitchStore } from '@/store/pending-switch-store'
 import { useAgentStateStore } from '@/store/agent-state-store'
 import { useSubagentStore } from '@/store/subagent-store'
@@ -400,6 +402,7 @@ function inventory(watching?: () => boolean, watched?: Request): Workspace[] {
             ...(running && selected && watched?.forms && watched.generation === current.generation
               ? { questionForm: questionForm(tid, current.generation, current.action) } : {}),
             resumeHere: resumeHere(p, current.slash),
+            beforeSignIn: running && beforeSignIn(tid, getTerminalSpawnId(tid)) ? true as const : undefined,
             draft,
             anyway: running && !cliQueue ? paneForce(p.terminalId, current.generation, why === 'starting') : undefined,
             phase: why,
@@ -605,7 +608,7 @@ export async function execute(
   if (!poolChange && !creates && (q.pool !== undefined || q.poolRevision !== undefined)) fail()
   if ([q.members, q.threshold, q.weeklyThreshold, q.whenExhausted].some(v => v !== undefined) || (!poolChange && q.rotate !== undefined)) fail()
   const finishing = op === 'draft.send' || op === 'draft.clear'
-  if (op !== 'slash.send' && (q.slash !== undefined || (q.confirmed !== undefined && op !== 'pane.resume' && op !== 'session.split' && op !== 'account.force' && op !== 'menu.key' && op !== 'queue.steer' && op !== 'question.submit' && !finishing && q.anyway === undefined))) fail()
+  if (op !== 'slash.send' && (q.slash !== undefined || (q.confirmed !== undefined && op !== 'pane.resume' && op !== 'pane.desktop' && op !== 'session.split' && op !== 'account.force' && op !== 'menu.key' && op !== 'queue.steer' && op !== 'question.submit' && !finishing && q.anyway === undefined))) fail()
   if (op !== 'queue.steer' && q.queue !== undefined) fail()
   if (!finishing && q.draft !== undefined) fail()
   if (q.anyway !== undefined && op !== 'prompt.send' && op !== 'draft.send' &&
@@ -636,6 +639,26 @@ export async function execute(
   if (op === 'account.refresh') {
     if (Object.keys(q).some(k => k !== 'id' && k !== 'op')) fail()
     refreshUsage(active)
+    return { id }
+  }
+  if (op === 'pane.desktop') {
+    if (!active() || !workspaceId || !paneId || !generation || !q.action || q.confirmed !== true ||
+        Object.keys(q).some(k => !['id', 'op', 'workspaceId', 'paneId', 'generation', 'action', 'confirmed'].includes(k))) fail()
+    const w = app().workspaces.find(row => row.id === workspaceId) ?? fail()
+    const p = findLeaf(w.layout, paneId) ?? fail()
+    const tid = p.terminalId
+    const spawn = getTerminalSpawnId(tid) ?? fail()
+    const valid = () => {
+      const current = app().workspaces.find(row => row.id === workspaceId)
+      const leaf = current && findLeaf(current.layout, paneId)
+      if (!current || !leaf || !active() || leaf.terminalId !== tid || !beforeSignIn(tid, spawn)) return false
+      const issued = target(current, leaf)
+      return issued.generation === generation && resumeHere(leaf, issued.slash) === q.action
+    }
+    if (!valid() || !await moveToDesktop(p, spawn, valid)) fail()
+    retiring.set(tid, spawn)
+    targets.delete(tid)
+    answered.delete(tid)
     return { id }
   }
   if (op === 'pane.resume' || (op === 'session.list' && paneId !== undefined)) {

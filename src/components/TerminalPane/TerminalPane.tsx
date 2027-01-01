@@ -54,12 +54,15 @@ import { handoffCwd } from '@/lib/handoff-brief'
 import { resolveDirLink } from '@/tauri/links'
 import { toggleDictation } from '@/lib/voice-wiring'
 import { PaneStatusFrame } from '@/components/TerminalPane/PaneStatusFrame'
+import { useBootPanes } from '@/lib/boot-panes'
+import { moveToDesktop, moveWarning } from '@/lib/desktop-move'
 import { useVoiceDictationStore } from '@/store/voice-dictation-store'
 import {
   attachTerminal,
   detachTerminal,
   focusTerminal,
   getTerminalCwd,
+  getTerminalSpawnId,
   getTerminalStatus,
   getHoveredPathLink,
   openPathLink,
@@ -240,6 +243,8 @@ export function TerminalPane({
   const paneShellFlavor = shellFlavor(resolvedShellId, isWindowsPlatform())
 
   const [status, setStatus] = useState<TerminalStatus>(() => getTerminalStatus(terminalId))
+  const bootSpawn = useBootPanes(s => s.spawns.get(terminalId))
+  const [moveError, setMoveError] = useState(false)
   // Bypass / YOLO picked from the agent menu waits here for confirmation.
   const [pendingMode, setPendingMode] = useState<PendingDangerousMode | undefined>(undefined)
 
@@ -276,6 +281,7 @@ export function TerminalPane({
   // the mount-time values, so the first run is a no-op (no respawn on mount or
   // remount); only a genuine agent/path/shell switch triggers a restart.
   const appliedRef = useRef({
+    desktopMoveFrom: leaf.desktopMoveFrom,
     cwd: resolvedCwd,
     shellId: resolvedShellId,
     command: resolvedCommand,
@@ -285,6 +291,7 @@ export function TerminalPane({
   useEffect(() => {
     const prev = appliedRef.current
     if (
+      prev.desktopMoveFrom === leaf.desktopMoveFrom &&
       prev.cwd === resolvedCwd &&
       prev.shellId === resolvedShellId &&
       prev.command === resolvedCommand &&
@@ -294,6 +301,7 @@ export function TerminalPane({
       return
     }
     appliedRef.current = {
+      desktopMoveFrom: leaf.desktopMoveFrom,
       cwd: resolvedCwd,
       shellId: resolvedShellId,
       command: resolvedCommand,
@@ -318,7 +326,7 @@ export function TerminalPane({
     // A same-id respawn (agent/cwd/shell switch) starts a new session; the old
     // agent's title no longer describes it. Clear it — the new agent re-titles.
     useTerminalTitleStore.getState().clearTitle(terminalId)
-  }, [terminalId, resolvedCwd, resolvedShellId, resolvedCommand, launchLine, resolvedAgentId, leaf.accountId])
+  }, [terminalId, resolvedCwd, resolvedShellId, resolvedCommand, launchLine, resolvedAgentId, leaf.accountId, leaf.desktopMoveFrom])
 
   // Pull keyboard focus into xterm when this pane becomes the focused one.
   useEffect(() => {
@@ -542,6 +550,19 @@ export function TerminalPane({
         warRoom={warRoomStatus}
       />
 
+      {bootSpawn && status.kind === 'running' && getTerminalSpawnId(terminalId) === bootSpawn && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-pane-border px-3 py-1 text-xs">
+          <span className="min-w-0 flex-1 text-muted-foreground" role="status">{moveError
+            ? 'Could not move. Check background work, drafts and session availability.'
+            : 'Started before sign-in. Desktop tools are limited.'}</span>
+          <button type="button" className="rounded border border-pane-border px-2 py-1 hover:bg-muted"
+            disabled={!leaf.sessionId || leaf.unverifiedSession || leaf.desktopMoveFrom === bootSpawn}
+            onClick={async () => {
+              if (!window.confirm(moveWarning)) return
+              setMoveError(!await moveToDesktop(leaf, bootSpawn, () => mounted.current))
+            }}>Move to desktop</button>
+        </div>
+      )}
       <DangerousModeDialog
         pending={pendingMode}
         returnTo={terminalId}

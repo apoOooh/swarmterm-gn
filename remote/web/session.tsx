@@ -993,6 +993,17 @@ export function Session({ pc, leave, incoming }: { incoming?: { notice?: string;
               {!readLive && p.history && <button onClick={()=>{showControls(undefined);history.search(true)}}>
                 <Search size={19} aria-hidden="true"/>Search in chat
               </button>}
+              {!w.saved && p.beforeSignIn && <>
+                <p role="status">Started before sign-in. Desktop tools are limited.
+                  {!p.resumeHere && ' Wait for an idle pane with an empty message field.'}</p>
+                <button disabled={busy || !!pressing || !p.resumeHere} aria-haspopup="dialog"
+                  onClick={() => {
+                    if (!p.resumeHere) return
+                    showControls(undefined)
+                    confirmation.act({ ...paneRequest(w.id, p, { op: 'pane.desktop', confirmed: true }),
+                      action: p.resumeHere }, controls)
+                  }}>Move to desktop</button>
+              </>}
               {notices}
               {!w.saved && supported(p.agent) && p.phase !== 'exited' && (
                 <button aria-haspopup="dialog" disabled={busy || !!pressing}

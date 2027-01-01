@@ -1,5 +1,6 @@
 import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest'
 import { Terminal } from '@xterm/headless'
+import { useBootPanes } from '@/lib/boot-panes'
 import { readRemoteScreen } from '@/lib/terminal-screen'
 import { useMediaStore } from '@/store/media-store'
 import { checkDetectedMedia, readRemoteImage, readRemoteMediaChunk } from '@/tauri/files'
@@ -207,6 +208,8 @@ vi.mock('./clock', async (importOriginal) => {
   return { ...clock, sleep: vi.fn(clock.sleep) }
 })
 vi.mock('@/lib/terminal-registry', () => ({
+  isTerminalMounted: () => true,
+  paneHasPromptDraft: () => mock.draft,
   resetTerminalInputSegment: mock.reset,
   getTerminalStartedAt: () => Date.now() - 60000,
   getTerminalSpawnId: () => mock.generation,
@@ -236,6 +239,7 @@ vi.mock('@/lib/terminal-registry', () => ({
   terminalDrawn: mock.drawn,
 }))
 vi.mock('@/tauri/terminal', () => ({
+  terminalBackgroundWork: async () => '',
   isTerminalAgentAlive: mock.aliveCheck,
   writeTerminalChecked: mock.write,
 }))
@@ -560,6 +564,32 @@ function snapshot() {
 }
 
 const connected = () => true
+test('only a confirmed, current pre-login pane can move to the desktop', async () => {
+  const sessionId = '01a50c20-b435-7012-a900-1a944890c006'
+  mock.account = mock.bound = 'private-id'
+  mock.resumePane.mockReset()
+  mock.generation = 'worker-test'
+  const { layout } = snapshot()
+  if (layout.type !== 'leaf') throw Error()
+  layout.sessionId = sessionId
+  mock.inspect.mockResolvedValue({ rootAvailable: true, panes: [{ directoryAvailable: true, sessionAvailable: true }] })
+  expect((await currentPane()).beforeSignIn).toBeUndefined()
+  useBootPanes.setState({ spawns: new Map([['secret', mock.generation]]) })
+  try {
+    const pane = await currentPane()
+    expect(pane.beforeSignIn).toBe(true)
+    expect(pane.resumeHere).toBeTruthy()
+    const q = { id: 'm', op: 'pane.desktop' as const, workspaceId: 'one', paneId: pane.id,
+      generation: pane.generation, action: pane.resumeHere, confirmed: true as const }
+    await expect(execute({ ...q, confirmed: undefined }, connected)).rejects.toThrow()
+    await expect(execute({ ...q, action: 'stale' }, connected)).rejects.toThrow()
+    await expect(execute({ ...q, generation: 'stale' }, connected)).rejects.toThrow()
+    expect(mock.resumePane).not.toHaveBeenCalled()
+    await execute(q, connected)
+    expect(mock.resumePane).toHaveBeenCalledExactlyOnceWith('one', 'pane', sessionId, 'worker-test')
+    await expect(execute(q, connected)).rejects.toThrow()
+  } finally { useBootPanes.setState({ spawns: new Map() }) }
+})
 async function savedInventory() {
   const { workspaces } = await execute({ id: 'list', op: 'workspace.list' }, connected)
   return workspaces!.find((w) => w.id === 'saved')!

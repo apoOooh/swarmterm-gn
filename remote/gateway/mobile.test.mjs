@@ -416,6 +416,30 @@ function resumeSnapshot() {
   return snapshot
 }
 
+function beforeSignInSnapshot() {
+  const snapshot = resumeSnapshot()
+  snapshot.workspaces[0].panes[1].beforeSignIn = true
+  return snapshot
+}
+
+mobile('desktop move confirms the exact idle pre-login pane at phone width', async f => {
+  const { page } = f
+  await page.setViewportSize({ width: 320, height: 640 })
+  await chat(page)
+  await button(page, 'Show session controls').tap()
+  await button(page, 'Move to desktop').click()
+  const dialog = confirmation(page, 'Move to desktop?')
+  await button(dialog, 'Cancel').click()
+  assert.equal(requests(f, 'pane.desktop').length, 0)
+  await button(page, 'Show session controls').tap()
+  await button(page, 'Move to desktop').click()
+  const moved = delay(f, 'pane.desktop')
+  await button(dialog, 'Move to desktop').click()
+  await moved()
+  assert.deepEqual(requests(f, 'pane.desktop').map(q => [q.workspaceId, q.paneId, q.generation, q.action, q.confirmed]),
+    [['w', 'p', 'g1', 'idle-token', true]])
+}, { snapshot: beforeSignInSnapshot() })
+
 mobile('resume in pane searches, previews and confirms the selected conversation', async f => {
   const { page } = f
   await page.setViewportSize({ width: 320, height: 640 })

@@ -4,6 +4,9 @@
 
 ## [1.37.14] - 2027-01-01
 
+- After Windows sign-in, **Move to desktop** on the PC or phone can restart
+  an idle pre-login pane with desktop tools and resume the same conversation.
+
 - After a verified Claude limit, selecting another fixed account can
   continue the interrupted turn without dismissing the retry countdown.
   Detected background work waits for completion or **Switch now**.

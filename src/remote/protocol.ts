@@ -78,6 +78,7 @@ export type Request = {
     | 'pane.create'
     | 'pane.close'
     | 'pane.resume'
+    | 'pane.desktop'
     | 'session.list'
     | 'session.resume'
     | 'session.create'
@@ -332,6 +333,7 @@ export type Pane = {
   slash?: string
   /** Current idle interval eligible for confirmed in-place resume. */
   resumeHere?: string
+  beforeSignIn?: true
   /** Something other than the message field has the pane. */
   menu?: CliMenu
   cliQueue?: { id: string; count?: number; steer?: true }
@@ -533,6 +535,7 @@ export function paneTarget(workspaceId: string | undefined, pane: Pane | undefin
 export type ThreadRead = { op: 'thread.get'; before?: string } | { op: 'tool.get'; detail: string }
 
 export type PaneCommand =
+  | { op: 'pane.desktop'; confirmed: true }
   | { op: 'agent.tree'; branch?: string; before?: string }
   | { op: 'pane.read'; offset: number }
   | { op: 'pane.read'; manual: true }
