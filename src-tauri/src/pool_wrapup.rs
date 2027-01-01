@@ -648,7 +648,9 @@ mod tests {
         assert_eq!(w.take_for_hook("t", "g1", S1), None);
         let reset = crate::warroom::now_ms() / 1000;
         let imminent = format!("|five-hour|{}", reset + 60);
-        assert!(w.finish_arm("t", current, slot("g1", S2, &imminent)).is_err());
+        assert!(w
+            .finish_arm("t", current, slot("g1", S2, &imminent))
+            .is_err());
         assert_eq!(w.take_for_hook("t", "g1", S2), None);
         let fresh = format!("|five-hour|{}", reset + 3600);
         let current = w.begin_arm("t");
