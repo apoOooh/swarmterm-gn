@@ -8,6 +8,8 @@ import { MANAGED_LABEL } from '@/lib/policy'
 import { menuNextTarget, noTargetReason, noTargetText, phaseChip, poolMenuModel, usageCompact, type PhaseChip } from '@/lib/pool-ui'
 import type { PoolRotation } from '@/lib/pool-rotation'
 import type { AccountPool } from '@/tauri/accounts'
+import { collectLeaves } from '@/lib/layout-tree'
+import { useAppStore } from '@/store/app-store'
 import { currentMemberLookup, useAccountPoolStore } from '@/store/account-pool-store'
 import { useAccountUsageStore } from '@/store/account-usage-store'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
@@ -91,12 +93,13 @@ export function PoolMenuItems({ terminalId, accountId, view, onPoolChange }: Poo
   const defaultName = defaultAccountLabel('claude-code', useAgentAccountsStore(s => s.defaultNames))
   const pending = usePendingSwitchStore(s => s.byId[terminalId])
   const locked = usePolicyStore(s => s.policy.disableAccountPool)
+  const unverified = useAppStore(s => s.workspaces.some(w => collectLeaves(w.layout).some(l => l.terminalId === terminalId && l.unverifiedSession)))
   const { pool, rotation } = view
   if (!loaded || (pools.length === 0 && pool === undefined)) return null
   const now = Date.now()
   const lookup = pool && currentMemberLookup(pool)
   const next = pool && lookup && menuNextTarget(pool, accountId ?? null, rotation, lookup, now)
-  const model = poolMenuModel(rotation, pending, locked, next !== undefined)
+  const model = poolMenuModel(rotation, pending, locked, next !== undefined, !unverified)
   // A pooled pane whose runtime has not created the entry yet still gets
   // "Leave pool"; the rotation items wait for the entry.
   const leaveVisible = pool !== undefined

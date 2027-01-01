@@ -3,12 +3,13 @@ import { collectLeaves } from '@/lib/layout-tree'
 import { useAppStore } from '@/store/app-store'
 import { useTerminalTypingStore } from '@/store/terminal-typing-store'
 import type { AgentSessionEvent } from '@/tauri/sessions'
-import { accountSwitchDeps, useAccountSwitchScheduler } from './account-switch-runtime'
+import { accountSwitchDeps, sessionCopyPending, setSessionCopyObserver, useAccountSwitchScheduler } from './account-switch-runtime'
 
 // Exercise the actual scheduler and its event listener. The fixture replaces
 // only the PTY, profile lookup, lifecycle and Tauri event boundary.
 const io = vi.hoisted(() => ({
   generation: 1,
+  screen: undefined as string | undefined,
   onSession: undefined as ((e: AgentSessionEvent) => void) | undefined,
   stop: undefined as (() => void) | undefined,
   match: vi.fn(async () => true),
@@ -26,7 +27,7 @@ vi.mock('@/lib/terminal-registry', () => ({
   getTerminalAgentId: () => 'claude-code',
   getTerminalAccountId: () => 'b',
   getKeyEventCount: () => 0,
-  readScreenText: () => [
+  readScreenText: () => io.screen ?? [
     'This session belongs to another account', 'Started as    another account',
     'Logged in as  b@example.test (Org)', '❯ Exit Claude Code', '  Change login',
     '  Copy to b@example.test (Org) and continue', 'enter to confirm · esc to exit'
@@ -40,7 +41,7 @@ vi.mock('@/tauri/sessions', () => ({
   matchesClaudeRecipient: io.match, transferAgentSession: vi.fn()
 }))
 vi.mock('@/tauri/terminal', () => ({ writeTerminalChecked: io.write, isTerminalAgentAlive: async () => true }))
-vi.mock('@/tauri/agent-state', () => ({ onAgentSubagent: async () => () => {} }))
+vi.mock('@/tauri/agent-state', () => ({ onAgentSubagent: async () => () => {}, onAgentHook: async () => () => {} }))
 
 const carried = '11111111-2222-4333-8444-555555555555'
 const current = () => collectLeaves(useAppStore.getState().workspaces[0].layout)[0]
@@ -53,6 +54,7 @@ beforeEach(() => {
   vi.resetAllMocks()
   vi.stubGlobal('window', { setInterval, clearInterval, localStorage: { getItem: () => 'full' } })
   io.generation = 1
+  io.screen = undefined
   useAppStore.setState({ workspaces: [] })
   useAppStore.getState().createWorkspace({ cwd: 'C:/project', terminalCount: 1, agentIds: ['claude-code'] })
   useAppStore.getState().recordPaneSession(current().terminalId, 'claude-code', carried)
@@ -97,3 +99,48 @@ it.each(['verified', 'missing', 'old spawn', 'wrong session', 'no pin', 'relogin
     else expect(io.write).not.toHaveBeenCalled()
   }
 )
+
+const copyId = '33333333-2222-4333-8444-555555555555'
+const ownership = (cursor: number) => [
+  'This session belongs to another account', 'Started as    another account',
+  'Logged in as  b@example.test (Org)', ...['Exit Claude Code', 'Change login', 'Copy to b@example.test (Org) and continue']
+    .map((text, i) => (i === cursor ? '❯ ' : '  ') + text), 'enter to confirm · esc to exit'
+].join('\n')
+
+it.each(['copy', 'other process', 'too late', 'no answer'])('links a copied session only to its own answered dialog (%s)', async mode => {
+  const copied = vi.fn()
+  setSessionCopyObserver(copied)
+  const { terminalId, id } = current()
+  io.screen = mode === 'no answer' ? '❯ ' : ownership(0)
+  let cursor = 0
+  io.write.mockImplementation((async (_t: string, _s: string, key: string) => {
+    io.screen = key === '\r' ? '❯ ' : ownership(++cursor)
+  }) as never)
+  io.match.mockResolvedValue(true)
+  accountSwitchDeps.apply({
+    terminalId, leafId: id, agentId: 'claude-code', generation: 1, source: 'pool', sessionId: carried,
+    from: undefined, to: 'b', queuedAt: Date.now(), binding: { toIdentity: 'approved-b' }
+  }, true)
+  useTerminalTypingStore.getState().clearTyping(terminalId, 'respawn')
+  io.generation = 2
+  useAppStore.getState().recordPaneSession(terminalId, 'claude-code', carried)
+  observe('spawn-2')
+  const resumed = Date.now()
+  // The dialog may be drawn after the session report.
+  if (mode === 'no answer') expect(sessionCopyPending(terminalId, resumed)).toBe(true)
+  await vi.advanceTimersByTimeAsync(3_500)
+  expect(sessionCopyPending(terminalId, resumed)).toBe(mode !== 'no answer')
+  if (mode === 'no answer') {
+    // Left to the user: wait for as long as the dialog is on screen.
+    io.screen = ownership(0)
+    expect(sessionCopyPending(terminalId, resumed)).toBe(true)
+    io.screen = '❯ '
+  }
+  if (mode === 'too late') await vi.advanceTimersByTimeAsync(31_000)
+  observe(mode === 'other process' ? 'spawn-1' : 'spawn-2', copyId)
+  if (mode === 'copy') {
+    expect(copied).toHaveBeenCalledExactlyOnceWith(terminalId, 'spawn-2', carried, copyId)
+    expect(sessionCopyPending(terminalId, resumed)).toBe(false)
+  } else expect(copied).not.toHaveBeenCalled()
+  setSessionCopyObserver(undefined)
+})

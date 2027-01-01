@@ -555,7 +555,12 @@ touched `src-tauri/` — `cargo test`. Don't assert success without the output.
   path (`lib/account-switch-runner.ts`). Check readiness before staging, on the
   one-shot native publication request (`transfer_approval.rs`) and before
   `setPaneAccount`. Native code revalidates the profile identities, pool,
-  block and login before publishing. Ready =
+  block and login before publishing. No transcript = `unused` decides
+  (`lib/session-turns.ts`, Claude only): `agent:session` with `fresh`
+  (SessionStart `source` startup/clear) and no `working` since → fresh restart
+  (`switched` + `fresh`), anything else → failed. `apply` settles the switch
+  BEFORE `setPaneAccount`: the respawn resets the detector in a microtask, and
+  a rotation still in `waiting-idle` would discard it. Ready =
   `switchHold` null: not working/blocked, no running subagent (a pool
   switch with a hard-limit/blocked trigger off a still-blocked account:
   subagents count as zero. After `LIMITED_HOLD_MAX_MS` stale state can be
@@ -585,7 +590,14 @@ touched `src-tauri/` — `cargo test`. Don't assert success without the output.
   after verifying the destination login and organization, session, generation,
   spawn, input revision and exact live dialog before each key. Stop on user
   input or a changed session. Leave unverifiable consent to the user. Off with
-  "ask". Never rewrite the transcript's account record. SWA-111 (account pool) must
+  "ask". The copy starts in whatever folder the agent had moved to, so
+  `share/transfer.rs` accepts any turn in the pane's folder as the folder proof,
+  not only the first. A pane reattached after an app restart is
+  `unverifiedSession`: it keeps `poolId`, but nothing switches until
+  `lib/session-proof.ts` reads Claude's own `<profile>/sessions/<pid>.json`
+  (`sessions/live.rs`: pid below the pane's shell plus exact start time) or the
+  CLI reports in. Our own unsent pool notice (`lib/own-draft.ts`) is no user
+  draft. Never rewrite the transcript's account record. SWA-111 (account pool) must
   reuse this path (`source: 'pool'`), not build a second one.
 - **Account pool reset wait (SWA-115).** `TerminalPane/pool-wait-runtime.ts`
   owns the rotation phase `waiting-reset` (rules pure in `lib/pool-wait.ts`).
@@ -611,7 +623,14 @@ touched `src-tauri/` — `cargo test`. Don't assert success without the output.
   moves on only after the notice went out AND an idle newer than `noticeAt`
   settled. The continue prompt (`lib/pool-continue.ts`, fixed English) goes
   through `deliverHandoffBrief` once the resumed session's `agent:session`
-  came from a NEWER pty generation and the agent is idle. Hard limits come
+  came from a NEWER pty generation and the agent is idle. Claude continues a
+  copy for another login under a NEW session id: only our own answer to its
+  dialog links the two (`setSessionCopyObserver` → `copiedSessionId`;
+  `sessionId` stays the original, the handoff folder is named after it).
+  `deliver` waits while `sessionCopyPending` (3 s after the resume, dialog on
+  screen, copy not named yet); any other session id then gets no prompt, only
+  `continue-not-sent`. A
+  notice that never got out raises `not-warned` when the move is queued. Hard limits come
   from `StopFailure` (`hook/limit.rs`: `rate_limit` + exact 5-hour/session/
   weekly text prefix; only window + reset numbers cross the port, Opus/Sonnet
   limits ignored) as `agent:limit`, emitted only inside `/hook`'s

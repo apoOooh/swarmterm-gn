@@ -6,6 +6,7 @@
 
 pub mod claude;
 pub mod codex;
+pub mod live;
 pub mod opencode;
 pub mod qwen;
 pub mod share;

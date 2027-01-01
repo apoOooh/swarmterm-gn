@@ -3,6 +3,17 @@
 Decisions made by the maintainer that every contributor follows. Newest
 first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
+## 2026-12-31
+
+- **A pool never moves a pane in silence** (user). When the wrap-up request
+  cannot reach the agent, the pane still moves after the 3-minute fallback,
+  so it does not run into the hard limit, and a notification says that the
+  agent was not told. Every switch and every refused pick,
+  manual ones included, is logged.
+- **A Claude Code pane without a turn can change account** (user). There is
+  no conversation to lose, so a missing transcript is no error. After a turn,
+  or without proof that there was none, a missing transcript still stops it.
+
 ## 2026-12-30
 
 - **Review focus and spacing throughout Remote** (user). Check screenshots
@@ -750,3 +761,9 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
   Defaults of the plan (lead): the name is "SwarmTerm". The install card is in Settings,
   plus one dismissible hint after the first pairing. The page never opens an install
   prompt by itself, has no service worker of its own and caches no part of the app.
+- **Account switching survives an app restart** (user, 2026-12-31: "properly fixed").
+  A running pane keeps its pool and can change account without a new message.
+  Lead decision on how: the open conversation is taken from Claude Code's own
+  live record, bound to the pane's process and its start time. A saved or
+  startup session id alone is still never enough to move a conversation. When a
+  switch is refused, the phone names the reason and the next step.

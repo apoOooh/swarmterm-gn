@@ -814,6 +814,15 @@ describe('setPanePool (SWA-116)', () => {
     expect(store.getState().setPanePool(leafId, 'p1', B)).toEqual({ joined: true, switchTo: { accountId: B } })
   })
 
+  it('keeps the pool of an unproven pane when joining another would need a switch', () => {
+    useAccountPoolStore.setState({ pools: [pool([null]), { ...pool([B]), id: 'p2' }] })
+    const { store, leafId, leaf } = claudePane()
+    store.getState().setPanePool(leafId, 'p1')
+    store.setState(s => ({ workspaces: s.workspaces.map(w => ({ ...w, layout: updateLeaf(w.layout, leafId, { unverifiedSession: true }) })) }))
+    expect(store.getState().setPanePool(leafId, 'p2')).toEqual({ joined: false })
+    expect(leaf()?.poolId).toBe('p1')
+  })
+
   it('names the start account when the current one is outside the pool', () => {
     useAccountPoolStore.setState({ pools: [pool([B])] })
     const { store, leafId, leaf } = claudePane()

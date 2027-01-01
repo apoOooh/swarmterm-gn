@@ -2,6 +2,30 @@
 
 ## [Unreleased]
 
+## [1.37.11] - 2026-12-31
+
+Changes since the last published release, 1.37.9, including local build 1.37.10.
+
+### Accounts
+
+- A Claude Code conversation can change account again after the agent has worked in another folder. Such a conversation, copied by an earlier switch, was refused with "Cannot verify the conversation and working folder" every time.
+- After Swarmterm restarts, a running Claude Code pane stays in its account pool, and its account can be changed without sending a message first. Swarmterm reads which conversation is open from Claude Code's own live record. With an older Claude Code, and for Codex, a new message is still needed.
+- The request to wrap up before a pool switch is sent in narrow panes too. It could stay unsent in the input box, count as your draft and block the switch for hours.
+
+### Remote chat
+
+- The phone says why an account cannot be changed or why a switch failed, and what to do about it.
+- Sending a message and clearing a draft work while Claude waits for a usage limit to reset in a narrow pane. The shortened status line was taken for an open menu.
+
+## [1.37.10] - 2026-12-31
+
+### Accounts
+
+- Automatic pool switches are announced again, and the agent gets its prompt to continue on the new account. Restarting the pane could discard the finished switch before it was recorded. It also continues in the copy Claude Code makes for another login when Swarmterm answers that question. If you answer it yourself, a notification says that no prompt was sent.
+- If the agent cannot be asked to wrap up before a pool switch, for example because of unsent text in its input box, a notification now says so. The pane still moves once it is idle.
+- A new Claude Code pane can change account before its first message. It failed with "Conversation unavailable". A pane whose conversation has started but has no transcript still stays on its account.
+- The local account switch log now includes manual switches and whether the agent received the wrap-up request.
+
 ## [1.37.9] - 2026-12-31
 
 ### Remote chat

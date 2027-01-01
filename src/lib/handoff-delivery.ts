@@ -17,6 +17,7 @@ import {
   getTerminalGeneration, getTerminalSpawnId, getTerminalStatus, paneHasPromptDraft,
   resetTerminalInputSegment, submitTerminalPrompt
 } from '@/lib/terminal-registry'
+import { holdsPaste } from '@/lib/remote-input'
 import { submitBlocker } from '@/lib/handoff-flow'
 import { isTerminalAgentAlive, writeTerminalChecked } from '@/tauri/terminal'
 import { NUDGE_IDLE_MS, deliveryHoldReason, type HoldReason } from '@/lib/war-room-nudge'
@@ -124,13 +125,17 @@ export function deliverHandoffBrief(
 
   // remoteInput returns 'message' only on an empty field or an exact
   // match for the supplied paste. A partial redraw, queue or dialog vetoes it.
+  // In a narrow pane the notice is taller than the field, so its start is out
+  // of view: accept what `holdsPaste` accepts for a message from the phone.
   const messageField = (pasted?: string) => {
     const info = getTerminalDraftInfo(terminalId)
     if (!info?.bracketed || info.composing) return
     const screen = getRemoteInput(terminalId, pasted)
-    if (screen?.input !== 'message' || screen.menu || screen.queue ||
+    if (!screen || screen.menu || screen.queue ||
         screen.composer?.empty !== (pasted === undefined)) return
-    if (field && (field.context !== screen.context || field.cols !== screen.cols)) return
+    const scrolled = screen.input === 'wait' && pasted !== undefined && !!screen.composer.scrolled && holdsPaste(screen.composer, pasted)
+    if (screen.input !== 'message' && !scrolled) return
+    if (field && ((!scrolled && field.context !== screen.context) || field.cols !== screen.cols)) return
     if (pasted === undefined && paneHasPromptDraft(terminalId)) return
     return screen
   }

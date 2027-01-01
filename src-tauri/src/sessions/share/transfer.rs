@@ -80,11 +80,17 @@ fn locate(dir: &Path, id: &str, codex: bool) -> Result<Option<PathBuf>, String> 
 
 /// A slug alone is lossy (a-b and a_b collide). Check actual record metadata
 /// as well, including every Claude turn's identity. Bound a malformed line.
-fn verify(mut file: &File, codex: bool, id: &str, cwd: &str) -> Result<(), String> {
+/// One Claude turn in the folder is the proof, wherever it is in the file: the
+/// agent changes directory as it works, and a copied or compacted conversation
+/// begins with whatever directory it was in by then.
+/// `false` = a Claude file without a single turn (settings rows only): there is
+/// no conversation to carry, the same as no file.
+fn verify(mut file: &File, codex: bool, id: &str, cwd: &str) -> Result<bool, String> {
     file.rewind().map_err(|_| UNSAFE)?;
     let mut reader = BufReader::new(file);
     let mut line = String::new();
-    let mut seen = false;
+    let (mut seen, mut home) = (false, false);
+    let (mut settings, mut odd) = (false, false);
     let mut alias = None;
     loop {
         line.clear();
@@ -106,19 +112,26 @@ fn verify(mut file: &File, codex: bool, id: &str, cwd: &str) -> Result<(), Strin
             {
                 return Err(INVALID.into());
             }
-            return Ok(());
+            return Ok(true);
         }
         if matches!(row["type"].as_str(), Some("assistant" | "user")) {
-            if row["sessionId"] != id
-                || row["isSidechain"] == true
-                || (!seen && !same_folder(&row["cwd"], cwd, &mut alias))
-            {
+            if row["sessionId"] != id || row["isSidechain"] == true {
                 return Err(INVALID.into());
             }
             seen = true;
+            home = home || same_folder(&row["cwd"], cwd, &mut alias);
+        } else if row["type"].is_string() {
+            settings = true;
+        } else {
+            odd = true;
         }
     }
-    seen.then_some(()).ok_or_else(|| INVALID.into())
+    // Rows without a type are tolerated next to a conversation, never as
+    // evidence that there is none.
+    if codex || seen != home || (!seen && (odd || !settings)) {
+        return Err(INVALID.into());
+    }
+    Ok(seen)
 }
 
 fn same_prefix(mut short: File, mut long: &File, mut len: u64) -> Result<bool, String> {
@@ -380,7 +393,9 @@ pub(super) fn transfer_at<G>(
         return Err(CONFLICT.into());
     }
     let transcript = stage(&src, &dst, true)?;
-    verify(&transcript.temp, codex, id, cwd)?;
+    if !verify(&transcript.temp, codex, id, cwd)? {
+        return Ok(false);
+    }
     let mut companions = Vec::new();
     let history = || -> Result<_, String> {
         Ok((

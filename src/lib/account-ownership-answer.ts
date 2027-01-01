@@ -45,6 +45,9 @@ export interface OwnershipAnswerDeps {
   inputRev: () => number | undefined
   screen: () => string
   write: (spawnId: string, data: string) => Promise<void>
+  /** An Enter that lets the CLI copy the session is about to be written. The
+   *  copy continues under a NEW session id on the same process. */
+  copying?: (spawnId: string) => void
   sleep: (ms: number) => Promise<void>
   now: () => number
 }
@@ -147,6 +150,7 @@ export async function answerOwnershipDialog(
           if (deps.inputRev() !== shownRev) return { kind: 'stopped', reason: 'user-key', keys, seen: true }
           if (deps.sessionId() !== session) return { kind: 'stopped', reason: 'session-changed', keys, seen: true }
           if (deps.screen() !== screen) return { kind: 'stopped', reason: 'dialog-changed', keys, seen: true }
+          if (key === KEY_ENTER) deps.copying?.(pinned.spawnId)
           await deps.write(pinned.spawnId, key)
         } catch {
           return { kind: 'stopped', reason: 'write-failed', keys, seen: true }

@@ -818,6 +818,8 @@ export const appStoreCreator: StateCreator<AppStore> = (set, get) => ({
       const pool = pools.find(p => p.id === poolId)
       if (!pool || (leaf.agentId ?? DEFAULT_TEMPLATE_ID) !== pool.provider) return { joined: false }
       if (!pool.members.includes(leaf.accountId ?? null)) {
+        // The switch would be refused: keep the pane in the pool it has.
+        if (leaf.unverifiedSession) return { joined: false }
         // The exhausted fallback is for new panes. Never copy a live chat to it.
         const start = nextPoolAccount(pool, leaf.accountId ?? null, currentMemberLookup(pool), Date.now())
         if (start.account === undefined || (expectedTarget !== undefined && start.account !== expectedTarget)) return { joined: false }

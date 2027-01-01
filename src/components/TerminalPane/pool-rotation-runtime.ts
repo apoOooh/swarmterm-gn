@@ -31,6 +31,7 @@ import { getTerminalGeneration, getTerminalSpawnId } from '@/lib/terminal-regist
 import { HOLD_RECHECK_MS } from '@/lib/war-room-delivery'
 import { onAgentLimit, type AgentLimitEvent } from '@/tauri/agent-state'
 import { reportPoolAlert, reportLimitAlert } from '@/lib/pool-alerts'
+import { poolLog } from '@/tauri/diagnostics'
 import { sendSystemNotification } from '@/tauri/notification'
 import { onAgentSession } from '@/tauri/sessions'
 import type { AccountPool } from '@/tauri/accounts'
@@ -45,7 +46,7 @@ import { useSubagentStore } from '@/store/subagent-store'
 import { usePendingSwitchStore } from '@/store/pending-switch-store'
 import { usePoolRotationStore } from '@/store/pool-rotation-store'
 import { useTerminalTitleStore } from '@/store/terminal-title-store'
-import { requestPoolSwitch, setPoolLimitedCheck, setPoolSwitchObserver, setPoolTargetCheck } from './account-switch-runtime'
+import { requestPoolSwitch, sessionCopyPending, setPoolLimitedCheck, setPoolSwitchObserver, setPoolTargetCheck, setSessionCopyObserver } from './account-switch-runtime'
 
 /**
  * App side of the account pool switch (SWA-114): feeds `lib/pool-switch`'s
@@ -76,7 +77,7 @@ function stillResumed(id: string, r: PoolRotation): boolean {
   const leaf = findLeaf(id)
   return !!leaf && leaf.agentId === 'claude-code' && leaf.poolId === r.poolId && r.target !== undefined &&
     (leaf.accountId ?? null) === r.target && poolById(r.poolId)?.members.includes(r.target) === true &&
-    r.sessionId !== undefined && (leaf.sessionId ?? leaf.resumeSessionId) === r.sessionId &&
+    r.sessionId !== undefined && (leaf.sessionId ?? leaf.resumeSessionId) === (r.copiedSessionId ?? r.sessionId) &&
     r.fromGeneration !== undefined && getTerminalGeneration(id) === r.fromGeneration + 1 &&
     livePoolProcess(leaf, r.spawnId)
 }
@@ -118,7 +119,9 @@ function hidingLookup(pool: AccountPool, r: PoolRotation, also?: MemberId): Memb
 function snapshotFor(terminalId: string, r: PoolRotation, now: number, also?: MemberId): RotationSnapshot | undefined {
   const pool = poolById(r.poolId)
   const leaf = findLeaf(terminalId)
-  if (!pool || !leaf || leaf.poolId !== r.poolId || leaf.agentId !== pool.provider ||
+  // A reattached pane whose conversation is not proven yet cannot be moved.
+  // Deciding now would end the cycle as `not-queued` and suppress rotation.
+  if (!pool || !leaf || leaf.unverifiedSession || leaf.poolId !== r.poolId || leaf.agentId !== pool.provider ||
       !pool.members.includes(leaf.accountId ?? null)) return undefined
   const current: MemberId = leaf.accountId ?? null
   const pending = usePendingSwitchStore.getState().byId[terminalId]
@@ -170,13 +173,18 @@ function queue(terminalId: string, target: MemberId): void {
   }
   store.reset(terminalId)
   store.patch(terminalId, { suppressedFor: r.fromAccount, suppressedUntil: suppressionEnd(r, r.fromAccount, Date.now()), lastError: 'not-queued' })
+  poolLog(terminalId, 'failed', { error: 'not-movable' })
   notifyPool(terminalId, { kind: 'failed', error: 'the pane cannot be moved (no resumable Claude Code session)' })
 }
 
-/** Drops a queued POOL switch of the pane; a user's own pick is never touched. */
-export function dropPoolPending(terminalId: string): void {
+/** Drops a queued POOL switch of the pane; a user's own pick is never touched.
+ *  `superseded` = the decider chose another step, `outdated` = the pane's
+ *  session, process, login or usage window changed, `left-pool`. */
+export function dropPoolPending(terminalId: string, reason: 'superseded' | 'outdated' | 'left-pool'): void {
   const pending = usePendingSwitchStore.getState()
-  if (pending.byId[terminalId]?.source === 'pool') pending.drop(terminalId)
+  if (pending.byId[terminalId]?.source !== 'pool') return
+  poolLog(terminalId, 'dropped', { reason })
+  pending.drop(terminalId)
 }
 
 function apply(terminalId: string, action: RotationAction, current: MemberId): void {
@@ -189,7 +197,7 @@ function apply(terminalId: string, action: RotationAction, current: MemberId): v
     case 'queue': {
       // The pool's own stale switch (target skipped since): no observer, the
       // cycle goes on with the new pick.
-      if (action.dropPending) dropPoolPending(terminalId)
+      if (action.dropPending) dropPoolPending(terminalId, 'superseded')
       // The cycle's own account is where the pane stands NOW (a block or
       // hard limit may start a cycle SWA-113 never armed).
       const leaf = findLeaf(terminalId)
@@ -199,6 +207,12 @@ function apply(terminalId: string, action: RotationAction, current: MemberId): v
         sessionId: leaf?.sessionId ?? leaf?.resumeSessionId, spawnId: getTerminalSpawnId(terminalId) }
       if (r.phase === 'waiting-idle') store.patch(terminalId, patch)
       else if (!store.setPhase(terminalId, 'waiting-idle', patch)) return
+      // The fallback of a notice that never got out (unsent text in the box,
+      // no tool call to carry it): the move is right, moving in silence is not.
+      if (r.phase === 'preparing' && r.trigger === 'threshold' && r.noticeAt === undefined && action.patch.trigger === 'threshold') {
+        poolLog(terminalId, 'notice-undelivered')
+        notifyPool(terminalId, { kind: 'not-warned' })
+      }
       queue(terminalId, action.target)
       return
     }
@@ -206,7 +220,7 @@ function apply(terminalId: string, action: RotationAction, current: MemberId): v
       queue(terminalId, action.target)
       return
     case 'wait-reset': {
-      if (action.dropPending) dropPoolPending(terminalId)
+      if (action.dropPending) dropPoolPending(terminalId, 'superseded')
       const leaf = findLeaf(terminalId)
       store.setPhase(terminalId, 'waiting-reset', { ...action.patch, fromAccount: current,
         sessionId: leaf?.sessionId ?? leaf?.resumeSessionId, spawnId: getTerminalSpawnId(terminalId) })
@@ -217,8 +231,20 @@ function apply(terminalId: string, action: RotationAction, current: MemberId): v
       notifyPool(terminalId, { kind: 'failed', error: 'the wrap-up did not start a turn' })
       return
     case 'deliver': {
+      // The recheck timer comes back. Bounded by the dialog on screen and
+      // the grace periods inside.
+      if (sessionCopyPending(terminalId, r.resumedAt ?? 0)) return
       store.reset(terminalId, current)
-      if (!r.continued) void continueMoved(terminalId, r)
+      if (r.continued) return
+      const leaf = findLeaf(terminalId)
+      if (continuePromptFor(r) !== undefined && (leaf?.sessionId ?? leaf?.resumeSessionId) !== (r.copiedSessionId ?? r.sessionId)) {
+        // The user answered Claude's copy dialog, or used /clear or /resume.
+        // Unprovable which one, so never write into it, but say so.
+        poolLog(terminalId, 'continue-skipped')
+        notifyPool(terminalId, { kind: 'continue-not-sent', error: 'the pane is now in another conversation' })
+        return
+      }
+      void continueMoved(terminalId, r)
       return
     }
     case 'timeout':
@@ -277,7 +303,7 @@ function tickPane(terminalId: string, now = Date.now()): void {
       (r.sessionId !== (leaf.sessionId ?? leaf.resumeSessionId) || r.spawnId !== getTerminalSpawnId(terminalId) ||
        (r.fromIdentity && r.fromIdentity !== memberIdentity(s.current)) ||
        r.fromAccount !== s.current || (!s.currentBlockedUntil && !liveThreshold(r, poolById(r.poolId)!, now)))) {
-    dropPoolPending(terminalId)
+    dropPoolPending(terminalId, 'outdated')
     usePoolRotationStore.getState().reset(terminalId, s.current)
     return
   }
@@ -299,6 +325,13 @@ function onSwitchOutcome(p: PendingSwitch, outcome: SwitchOutcome): void {
     case 'stale':
       return
     case 'switched':
+      if (outcome.fresh) {
+        // No conversation to resume, so nothing will report back.
+        store.reset(p.terminalId, p.to ?? null)
+        store.patch(p.terminalId, { lastSwitchedAt: now, leftAccounts: [...r.leftAccounts.filter((m) => m !== from), from] })
+        notifyPool(p.terminalId, { kind: 'switched', from: nameOf(from), to: nameOf(p.to ?? null) })
+        return
+      }
       store.setPhase(p.terminalId, 'switching', {
         switchedAt: now,
         lastSwitchedAt: now,
@@ -427,11 +460,15 @@ function switchNow(terminalId: string, expected?: MemberId): void {
   const s = snapshotFor(terminalId, r, Date.now())
   if (s === undefined) return
   if (expected !== undefined && s.next.account !== expected) {
+    poolLog(terminalId, 'failed', { error: 'target-changed' })
     notifyPool(terminalId, { kind: 'failed', error: 'the selected destination changed, choose again' })
     return
   }
   const action = decideSwitchNow(s)
-  if (action.kind === 'none' && s.next.account === undefined) notifyPool(terminalId, { kind: 'exhausted' })
+  if (action.kind === 'none' && s.next.account === undefined) {
+    poolLog(terminalId, 'failed', { error: 'no-target' })
+    notifyPool(terminalId, { kind: 'exhausted' })
+  }
   apply(terminalId, action, s.current)
 }
 
@@ -473,6 +510,11 @@ export function startPoolRotationRuntime(): () => void {
   setPoolSwitchObserver(onSwitchOutcome)
   setPoolTargetCheck(targetOk)
   setPoolLimitedCheck(limitedSwitch)
+  setSessionCopyObserver((terminalId, spawnId, from, to) => {
+    const r = usePoolRotationStore.getState().get(terminalId)
+    if (r?.phase === 'switching' && r.resumedAt !== undefined && r.spawnId === spawnId && r.sessionId === from)
+      usePoolRotationStore.getState().patch(terminalId, { copiedSessionId: to })
+  })
   usePoolRotationStore.getState().setHandlers({ switchNow })
   // Keep at most one event per active pane and window during startup.
   // Revalidate the live binding after the inventory arrives.
@@ -504,7 +546,9 @@ export function startPoolRotationRuntime(): () => void {
       if (cur.byId[id] === prev.byId[id]) continue
       const r = usePoolRotationStore.getState().get(id)
       const state = cur.byId[id]?.state
-      if ((r?.phase === 'switching' && (state === 'working' || state === 'blocked')) ||
+      // `blocked` alone is no work: a carried session opens with Claude's
+      // "belongs to another account" dialog.
+      if ((r?.phase === 'switching' && state === 'working') ||
           (r?.phase === 'waiting-idle' && r.trigger === 'hard-limit' && state === 'working' &&
             prev.byId[id]?.state !== 'working' && cur.byId[id].sinceMs >= (r.waitingSince ?? r.phaseAt))) {
         usePoolRotationStore.getState().patch(id, {
@@ -521,6 +565,7 @@ export function startPoolRotationRuntime(): () => void {
     setPoolSwitchObserver(undefined)
     setPoolTargetCheck(undefined)
     setPoolLimitedCheck(undefined)
+    setSessionCopyObserver(undefined)
     usePoolRotationStore.getState().setHandlers({ switchNow: undefined })
     void unlistenLimit.then((fn) => fn())
     void unlistenSession.then((fn) => fn())

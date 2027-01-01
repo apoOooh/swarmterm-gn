@@ -2876,6 +2876,28 @@ async function accountRequest() {
     accountRevision: p.account!.revision }
 }
 
+test('tells the phone why a pane cannot switch, never the error itself', async () => {
+  mock.account = 'private-id'
+  const { showError, dismissError } = usePendingSwitchStore.getState()
+  try {
+    mock.preview = { spawn: 'spawn', id: 'conversation' }
+    expect((await currentPane()).account).toMatchObject({ canSwitch: false, problem: 'unverified' })
+    mock.preview = undefined
+    mock.session = 'conversation'
+    showError('secret', 'Error: Cannot verify the conversation and working folder')
+    expect((await currentPane()).account).toMatchObject({ canSwitch: true, failed: true, problem: 'conversation' })
+    showError('secret', 'C:/private/path exploded')
+    const { account } = await currentPane()
+    expect(account).toMatchObject({ failed: true })
+    expect(account!.problem).toBeUndefined()
+    expect(JSON.stringify(account)).not.toContain('private/path')
+  } finally {
+    dismissError('secret')
+    mock.preview = undefined
+    mock.session = ''
+  }
+})
+
 test('pane accounts publish only live matching handles and filtered usage', async () => {
   mock.account = 'private-id'
   const at = Date.now() - 600000

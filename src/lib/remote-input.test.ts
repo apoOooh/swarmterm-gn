@@ -668,12 +668,21 @@ describe('message field', () => {
   const claude = (text: string | string[], ...footer: string[]) =>
     [rule, ...[text].flat().map((row, i) => (i ? '  ' : '❯\u00a0') + row), rule, ...footer]
 
+  it('reads our notice back from a field that shows only its end', () => {
+    const rows = ['─── ↑ 9 more ──────────', '  for the next session. Then end your', '  turn.', rule, '  ⏵⏵ auto mode on']
+    const live = readInput('claude-code', { rows, cols: 44, cursor: 2, plain: i => rows[i] }, 'Write a note for the next session. Then end your turn.')
+    expect(live).toMatchObject({ input: 'wait', composer: { empty: false, scrolled: true } })
+    expect(live.menu).toBeFalsy()
+    expect(holdsPaste(live.composer!, 'Write a note for the next session. Then end your turn.')).toBe(true)
+    expect(holdsPaste(live.composer!, 'Write a note for the next session. Then end your turn. Now.')).toBe(false)
+  })
+
   it('recovers scrolled drafts without losing the first visible word or mistaking one for an empty field', () => {
     const top = '─── ↑ 15 more ──────────'
     const named = '─── ↑ 3 more  So what work is remaining u… ─'
     const visible = [named, '  pretty sure it was not my list, uh, or', '  anything in this direction. Continue', '  playing.', rule, '  Opus 5.6 medium', '  agents 2 (18 total)']
     const scrolled = read('claude-code', visible)!
-    expect(scrolled?.empty).toBe(false)
+    expect(scrolled).toMatchObject({ empty: false, scrolled: true })
     expect(holdsPaste(scrolled, 'I am pretty sure it was not my list, uh, or anything in this direction. Continue playing.')).toBe(true)
     expect(holdsPaste(scrolled, 'A different message. Continue playing.')).toBe(false)
     expect(read('claude-code', [...visible, 'Enter to confirm · Esc to cancel'])).toBeUndefined()
@@ -681,7 +690,7 @@ describe('message field', () => {
     const bottom = '─── ↓ 2 more ──────────'
     const rows = [top, '  some words', '  at the end', rule, '  ⏵⏵ auto mode on']
     const draft = read('claude-code', rows)!
-    expect(draft).toEqual({ empty: false, text: '  some words\n  at the end' })
+    expect(draft).toEqual({ empty: false, scrolled: true, text: '  some words\n  at the end' })
     expect(holdsPaste(draft, 'A long message with some words at the end')).toBe(true)
     expect(holdsPaste(draft, 'A different message at the end')).toBe(false)
     expect(read('claude-code', [top, '', rule])?.empty).toBe(false)
@@ -920,13 +929,16 @@ it('distinguishes Claude scheduled retry from a menu only inside a verified comp
   for (const extra of [status, ['5h ████ 100%', '1h 2m left |', '7d ███░ 91%'],
     ['in ████████ 125k | out ████████ 13k', 'tools ████████ 11k', '■ cached 80% ■ written 20%'],
     ['Sonnet 5.5 ctx 20k/1.0M 2% | mcp ✓'], [...status,
-    'cache 90% (warm 4m left) | agents 0'], ['cache 91% (warm 4m) | agents 2 (≈15k, ≈$0.32)']]) {
+    'cache 90% (warm 4m left) | agents 0'],
+    // 44 columns, as Claude cut them on a phone.
+    ['  5h ████████ 100% 1h 28m left', '  7d █████░░░ 62% 4d 9h left', '  Opus 5.6 low █░░░░░░░ 167.8k/1.0M ($3.2…',
+      '  cache 93% (cold)', '  agents 12 (109 total, 115.9M, $1174.11…'], ['Opus 5.6 low █░░░░░░░ 16…', 'agents 3 (9 to…'], ['cache 91% (warm 4m) | agents 2 (≈15k, ≈$0.32)']]) {
     const live = screen([rule, '❯ ', rule, ...footer, ...extra])
     expect(readInput('claude-code', live).input).toBe('message')
     expect(heldScreen('claude-code', live)).toBeUndefined()
     expect(remoteMenu('claude-code', live)).toBeUndefined()
   }
-  for (const control of ['Enter to confirm', '❯ 1. Yes', '2. No', 'Opus 5.6 low Enter to select']) {
+  for (const control of ['Enter to confirm', '❯ 1. Yes', '2. No', 'Opus 5.6 low Enter to select', 'Opus 5.6 low █░ 1k Enter to select…', 'agents 1 (Yes…']) {
     const live = screen([rule, '❯ ', rule, ...footer, ...status, control])
     expect(readInput('claude-code', live).composer).toBeUndefined()
   }

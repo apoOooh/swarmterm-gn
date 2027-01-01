@@ -36,6 +36,9 @@ export interface SwitchDeps {
   /** Detect a whole intervening turn even when both endpoint snapshots are idle. */
   revision?: (terminalId: string) => number | string | undefined
   transfer: (agentId: string, sessionId: string, from: string | undefined, to: string | undefined, approved?: TransferProfiles, cwd?: string, guard?: TransferGuard) => Promise<boolean>
+  /** No transcript was found: does the session provably have no turn yet? Then
+   *  there is nothing to carry and the pane may start fresh. Absent = never. */
+  unused?: (p: PendingSwitch) => boolean
   /** Rebind the pane to `p.to`; `carried` = the session exists there now. */
   apply: (p: PendingSwitch, carried: boolean) => void
   /** SWA-114: is a pool switch's target still usable? Asked in both gates,
@@ -51,7 +54,8 @@ export interface SwitchDeps {
 }
 
 export type SwitchOutcome =
-  | { kind: 'switched' }
+  /** `fresh`: there was no conversation yet, the pane started a new one. */
+  | { kind: 'switched'; fresh?: true }
   | { kind: 'held'; hold: SwitchHold }
   | { kind: 'dropped'; reason: DropReason }
   | { kind: 'failed'; error: string }
@@ -107,8 +111,8 @@ export async function runSwitch(p: PendingSwitch, deps: SwitchDeps): Promise<Swi
   if (revoked) return revoked
   const after = gate(p, deps)
   if (after !== null) return after
-  if (!carried) return { kind: 'failed', error: 'Conversation unavailable. The pane was left unchanged.' }
+  if (!carried && !deps.unused?.(p)) return { kind: 'failed', error: 'Conversation unavailable. The pane was left unchanged.' }
   if (deps.revision?.(p.terminalId) !== revision) return { kind: 'held', hold: 'settling' }
   deps.apply(p, carried)
-  return { kind: 'switched' }
+  return carried ? { kind: 'switched' } : { kind: 'switched', fresh: true }
 }

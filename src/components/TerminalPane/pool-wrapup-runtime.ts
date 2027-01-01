@@ -2,10 +2,12 @@ import { useEffect } from 'react'
 import { devLog } from '@/lib/dev-log'
 import { deliverHandoffBrief } from '@/lib/handoff-delivery'
 import { collectLeaves, type LeafNode } from '@/lib/layout-tree'
+import { noteOwnDraft } from '@/lib/own-draft'
 import { armVerdict, type ArmVerdict } from '@/lib/pool-wrapup'
 import { DEFAULT_TEMPLATE_ID } from '@/lib/templates'
-import { getTerminalGeneration, getTerminalSpawnId } from '@/lib/terminal-registry'
+import { getKeyEventCount, getTerminalGeneration, getTerminalSpawnId } from '@/lib/terminal-registry'
 import { HOLD_RECHECK_MS } from '@/lib/war-room-delivery'
+import { poolLog } from '@/tauri/diagnostics'
 import { onPoolWrapup, poolWrapupArm, poolWrapupClaim, poolWrapupDisarm, type PoolWrapupEvent } from '@/tauri/pool'
 import { currentMemberLookup, useAccountPoolStore } from '@/store/account-pool-store'
 import { useAccountUsageStore } from '@/store/account-usage-store'
@@ -15,6 +17,7 @@ import { usePendingSwitchStore } from '@/store/pending-switch-store'
 import { useAgentAccountsStore } from '@/store/agent-accounts-store'
 import type { PoolRotation } from '@/lib/pool-rotation'
 import { usePoolRotationStore } from '@/store/pool-rotation-store'
+import { automationInputRevision } from '@/store/terminal-typing-store'
 import { dropPoolPending, notifyPool } from './pool-rotation-runtime'
 import { livePoolProcess, poolById, poolInventoryReady } from './pool-runtime-binding'
 
@@ -116,6 +119,7 @@ function noteHookDelivery({ terminalId, cycleKey, atMs, sessionId, spawnId }: Po
   if (!r || !validArm({ terminalId, cycleKey, sessionId, spawnId, poolId: r.poolId, account: r.fromAccount }, 'preparing')) return false
   stopDelivery(terminalId)
   store.patch(terminalId, { noticeAt: atMs, noticeVia: 'hook', handoffs: 'written' })
+  poolLog(terminalId, 'notice-sent', { via: 'hook' })
   return true
 }
 const delivering = new Map<string, () => void>()
@@ -133,7 +137,7 @@ function dropPane(terminalId: string): void {
   store.drop(terminalId)
   // A pool move queued for it goes too (never a user's pick): the pane is
   // no longer the pool's to move.
-  dropPoolPending(terminalId)
+  dropPoolPending(terminalId, 'left-pool')
   // An armed notice must not reach a pane that left its pool.
   if (armed.has(terminalId) || arming.has(terminalId) || (r?.phase === 'preparing' && r.noticeAt === undefined)) onPaused(terminalId)
 }
@@ -203,6 +207,7 @@ async function arm(pane: PooledPane, cycleKey: string, spawnId: string, sessionI
       handoffs: handoffDir === undefined ? 'none' : undefined,
       stuck: undefined
     })
+    if (moved) poolLog(pane.terminalId, 'notice-armed', { folder: handoffDir !== undefined })
     const hit = early.get(pane.terminalId)
     early.delete(pane.terminalId)
     if (moved && hit !== undefined) noteHookDelivery(hit)
@@ -220,6 +225,7 @@ function deliverByPrompt(arm: Arm): void {
     // The slot has either been taken or abandoned. No retry on this cycle.
     if (armed.delete(terminalId)) void poolWrapupDisarm(terminalId).catch(() => {})
   }
+  let notice: { body: string; revision: number } | undefined
   const cancel = deliverHandoffBrief(
     terminalId,
     getTerminalGeneration(terminalId),
@@ -231,12 +237,15 @@ function deliverByPrompt(arm: Arm): void {
         if (valid()) {
           // Files are verified separately before directing the agent to them.
           usePoolRotationStore.getState().patch(terminalId, { noticeAt: at, noticeVia: 'prompt', handoffs: 'written' })
+          poolLog(terminalId, 'notice-sent', { via: 'prompt' })
         }
       },
       // Enter withheld (user typed, prompt appeared): the notice sits in the
-      // box unsent; SWA-114 proceeds via its undelivered fallback.
+      // box unsent; SWA-114 proceeds via its undelivered fallback, which must
+      // not wait for our own text as if it were the user's draft.
       pasted: (reason) => {
         settle()
+        if (notice) noteOwnDraft(terminalId, { spawnId, body: notice.body, revision: notice.revision })
         devLog('pool-wrapup.pasted', { terminalId, reason })
       },
       failed: (error) => {
@@ -255,7 +264,10 @@ function deliverByPrompt(arm: Arm): void {
       // nothing; the tick disarms the slot once the phase left `preparing`.
       beforePaste: () => {
         if (!valid()) return Promise.resolve(null)
-        return poolWrapupClaim(terminalId, spawnId, sessionId, cycleKey)
+        return poolWrapupClaim(terminalId, spawnId, sessionId, cycleKey).then(body => {
+          if (body !== null) notice = { body, revision: automationInputRevision(terminalId, getKeyEventCount(terminalId)) }
+          return body
+        })
       }
     }
   )
@@ -310,6 +322,9 @@ export function tickPoolWrapup(now = Date.now()): void {
       armed.delete(pane.terminalId)
       if (r.noticeAt === undefined) void poolWrapupDisarm(pane.terminalId).catch(() => {})
     }
+    // Reattached after an app restart: it stays in its pool, but nothing
+    // moves before the conversation is known again (session-proof).
+    if (pane.leaf.unverifiedSession) continue
     if (r.phase === 'idle') {
       if (arming.has(pane.terminalId)) continue
       const spawnId = getTerminalSpawnId(pane.terminalId)

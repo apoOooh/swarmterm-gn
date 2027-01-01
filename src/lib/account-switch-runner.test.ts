@@ -108,6 +108,19 @@ describe('runSwitch', () => {
     expect(d.apply).not.toHaveBeenCalled()
   })
 
+  it('starts fresh without a transcript only when the session had no turn', async () => {
+    const d = deps({ transfer: vi.fn(async () => false), unused: () => true })
+    for (const source of ['user', 'pool'] as const) {
+      expect(await runSwitch({ ...pending, source }, d)).toEqual({ kind: 'switched', fresh: true })
+    }
+    expect(d.apply).toHaveBeenLastCalledWith(expect.anything(), false)
+    // A first prompt during the lookup is a turn: hold, never restart over it.
+    let revision = 1
+    const raced = deps({ transfer: vi.fn(async () => { revision++; return false }), unused: () => true, revision: () => revision })
+    expect(await runSwitch(pending, raced)).toEqual({ kind: 'held', hold: 'settling' })
+    expect(raced.apply).not.toHaveBeenCalled()
+  })
+
   it('re-copies if a complete turn started and finished while transferring', async () => {
     let revision = 1
     const d = deps({ revision: () => revision, transfer: vi.fn(async () => { ++revision; return true }) })

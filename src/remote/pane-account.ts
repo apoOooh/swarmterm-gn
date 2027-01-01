@@ -1,6 +1,7 @@
 import { cancelAccountSwitch, confirmRemoteSwitch, requestAccountSwitch } from '@/components/TerminalPane/account-switch-runtime'
 import type { PendingSwitch } from '@/lib/account-switch'
 import { findLeaf, type LeafNode } from '@/lib/layout-tree'
+import { poolErrorClass } from '@/lib/pool-log'
 import {
   getTerminalDraftInfo, getRemoteInput, getRemoteScreen, getTerminalAccountId, getTerminalAgentId, getTerminalGeneration, getTerminalSpawnId, getTerminalStatus,
 } from '@/lib/terminal-registry'
@@ -15,7 +16,7 @@ import { random, valid } from './channel'
 import { inspectLaunch, launchOptions, resolveLaunch, resolvePool, sameLaunch } from './launch'
 import { profileDirectory } from './profile'
 import { panePool, pickedPool, poolHas, rotatePane } from './pools'
-import { fail, supported, switchReasons, type PaneAccountState, type Request } from './protocol'
+import { fail, supported, switchProblems, switchReasons, type PaneAccountState, type Request } from './protocol'
 
 export type AccountStamp = { key: string; pending?: PendingSwitch; token: string }
 
@@ -63,13 +64,16 @@ export function paneAccount(
     entry.accountStamp = { key, pending, token: random() }
   if (pending && (pending.leafId !== pane.id || pending.generation !== generation || pending.agentId !== agentId ||
       pending.sessionId !== session || pending.from !== accountId)) return
+  const failure = error[tid]
+  const problem = pane.unverifiedSession ? 'unverified' : failure && poolErrorClass(failure)
   return {
     current, revision: entry.accountStamp.token, pooled: poolId !== undefined,
     ...panePool(pane),
     // Without a conversation the desktop restarts immediately, bypassing
     // scheduler holds. Never take that shortcut from a phone.
     canSwitch: !!session && generation !== undefined,
-    failed: error[tid] ? true : undefined,
+    failed: failure ? true : undefined,
+    problem: problem && Object.hasOwn(switchProblems, problem) ? problem as keyof typeof switchProblems : undefined,
     pending: pending && { target: handle(pending.to), canForce: binding ? true : undefined,
       hold: reason && Object.hasOwn(switchReasons, reason) ? reason : undefined },
   }
