@@ -71,6 +71,10 @@ const mock = vi.hoisted(() => ({
   recentTool: vi.fn(),
   titles: vi.fn(),
   listRecent: vi.fn(),
+  listCatalog: vi.fn(),
+  verifyResume: vi.fn(),
+  verifyCopy: vi.fn(),
+  transferResume: vi.fn(),
   readRecent: vi.fn(),
   create: vi.fn(),
   resumePane: vi.fn(),
@@ -188,7 +192,11 @@ vi.mock('@/tauri/remote', () => ({
   remoteRecentThread: mock.readRecent,
 }))
 vi.mock('@/tauri/remote-commands', () => ({ remoteCommands: mock.commands, remoteModel: mock.transcript, remoteCodexUsage: mock.usage }))
-vi.mock('@/tauri/sessions', () => ({ inspectSavedWorkspace: mock.inspect }))
+vi.mock('@/tauri/sessions', () => ({
+  inspectSavedWorkspace: mock.inspect, listResumeCatalog: mock.listCatalog,
+  verifyResumeSession: mock.verifyResume, verifyResumeCopy: mock.verifyCopy,
+}))
+vi.mock('@/lib/resume-transfer', () => ({ transferResume: mock.transferResume }))
 import { sleep } from './clock'
 import { useTerminalTypingStore as typing } from '@/store/terminal-typing-store'
 // The waits of a send must not use the page's own timers, see clock.ts.
@@ -2382,6 +2390,193 @@ const list = { id: 'list', op: 'session.list' as const, workspaceId: 'one' }
 const recent = { sessionId: 'hidden-id', title: 'Planning', updatedAtMs: 99 }
 const thread = { found: true, truncated: false, messages: [] }
 let clock = 1000000
+describe('all-profile resume catalog', () => {
+  const sessionId = '01a50c20-b435-7012-a900-1a944890c006'
+  const entry = { agentId: 'codex', sessionId, title: 'Planning', updatedAtMs: 99,
+    accountIds: ['private-id'], ownerAccountId: 'private-id', historyId: 'private-history', revision: 'private-revision' }
+  const query = { ...list, forSplit: true, resumeQuery: {} }
+  beforeEach(() => {
+    clock += 300000
+    vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    mock.listCatalog.mockReset().mockResolvedValue({ sessions: [entry], omitted: [] })
+    mock.verifyResume.mockReset().mockResolvedValue(true)
+    mock.verifyCopy.mockReset().mockResolvedValue(true)
+    mock.transferResume.mockReset().mockResolvedValue(true)
+    mock.readRecent.mockReset().mockResolvedValue(thread)
+    mock.split.mockReturnValue({ workspaceId: 'one', paneId: 'new' })
+  })
+  test('searches closed profiles beyond both legacy limits and keeps cursors local', async () => {
+    const accounts = Array.from({ length: 6 }, (_, i) =>
+      ({ agentId: 'codex' as const, id: 'private-' + i, name: 'Work ' + i, configDir: 'private-dir-' + i }))
+    useAgentAccountsStore.setState({ accounts })
+    const choices = await codexChoices()
+    const sessions = Array.from({ length: 44 }, (_, i) => ({ ...entry,
+      sessionId: sessionId.slice(0, -3) + String(i).padStart(3, '0'), updatedAtMs: 100 - i,
+      historyId: 'private-' + i, accountIds: ['private-5'], ownerAccountId: 'private-5', title: i === 43 ? 'Needle' : 'Other' }))
+    mock.listCatalog.mockResolvedValueOnce({ sessions, omitted: [{ reason: 'oversized', sessionId }], cursor: 'private-native-cursor' })
+      .mockResolvedValueOnce({ sessions: [], omitted: [] })
+    const first = await execute(query, connected)
+    expect(mock.listCatalog).toHaveBeenCalledWith('private path', expect.arrayContaining([
+      { agentId: 'codex', accountId: 'private-5' }, { agentId: 'claude-code', accountId: undefined }
+    ]), undefined, true)
+    expect(first.recent).toHaveLength(40)
+    expect(first.resumeProgress).toMatchObject({ scanned: 45, skipped: 1, complete: false })
+    expect(first.note).toMatch(/large/i)
+    expect(JSON.stringify(first)).not.toMatch(/private|01a50c20/)
+    const next = { ...query, resumeQuery: { cursor: first.resumeProgress!.cursor! } }
+    await expect(execute({ ...next, resumeQuery: { ...next.resumeQuery, search: 'other' } }, connected)).rejects.toThrow()
+    const second = await execute(next, connected)
+    expect(second.recent).toHaveLength(4)
+    expect(second.resumeProgress?.complete).toBe(true)
+    await expect(execute(next, connected)).rejects.toThrow()
+    const found = await execute({ ...query, resumeQuery: { search: 'NEEDLE', account: choices[6] } }, connected)
+    expect(found.recent).toEqual([expect.objectContaining({ name: 'Needle', account: choices[6] })])
+    expect(mock.listCatalog).toHaveBeenCalledTimes(2)
+    await expect(execute({ ...query, resumeQuery: { account: 'private-5' } }, connected)).rejects.toThrow()
+  })
+  test('retains shared membership and divergent copies at equal timestamps', async () => {
+    const [def, named] = await codexChoices()
+    mock.listCatalog.mockResolvedValueOnce({ omitted: [], sessions: [
+      entry, { ...entry, accountIds: [null], revision: 'private-default' },
+      { ...entry, historyId: 'other', title: 'Fork', accountIds: [null], ownerAccountId: null }
+    ] })
+    const reply = await execute(query, connected)
+    expect(reply.recent).toHaveLength(2)
+    const shared = reply.recent!.find(s => s.name === 'Planning')!
+    expect(shared.accounts).toEqual(expect.arrayContaining([def, named]))
+    expect(shared.account).toBe(named)
+    expect(reply.recent!.find(s => s.name === 'Fork')!.account).toBe(def)
+    expect((await execute({ ...query, resumeQuery: { account: named } }, connected)).recent).toHaveLength(1)
+  })
+  test('bounds sparse searches and never extends a prior selection when reading another page', async () => {
+    let page = 0
+    mock.listCatalog.mockImplementation(async () => {
+      page++
+      const sessions = page === 7 ? [entry] : []
+      return { sessions, omitted: [], cursor: 'native-' + page }
+    })
+    const scan = (cursor?: string) => execute({ ...query, resumeQuery: { search: 'plan', cursor } }, connected)
+    const first = await scan()
+    expect(first.recent).toEqual([])
+    expect(page).toBe(3)
+    clock += 110000
+    const second = await scan(first.resumeProgress!.cursor)
+    expect(page).toBe(6)
+    clock += 110000
+    const match = await scan(second.resumeProgress!.cursor)
+    expect(match.recent).toHaveLength(1)
+    expect(match.resumeProgress!.remainingMs).toBe(120000)
+    clock += 100000
+    const later = await scan(match.resumeProgress!.cursor)
+    expect(later.resumeProgress!.remainingMs).toBe(20000)
+    clock += 20000
+    await expect(execute({ ...list, op: 'thread.get', recentId: match.recent![0].id }, connected)).rejects.toThrow()
+    await expect(scan(later.resumeProgress!.cursor)).rejects.toThrow()
+  })
+  test('stops scanning after slow native work and invalidates earlier handles on explicit refresh', async () => {
+    mock.listCatalog.mockImplementationOnce(async () => {
+      clock += 1000
+      return { sessions: [], omitted: [], cursor: 'native' }
+    })
+    const first = await execute(query, connected)
+    expect(mock.listCatalog).toHaveBeenCalledOnce()
+    const reply = await execute({ ...query, resumeQuery: { cursor: first.resumeProgress!.cursor } }, connected)
+    expect(reply.recent).toHaveLength(1)
+    clock += 3000
+    const fresh = await execute({ ...query, resumeQuery: { refresh: true } }, connected)
+    expect(fresh.recent![0].id).not.toBe(reply.recent![0].id)
+    await expect(execute({ ...list, op: 'thread.get', recentId: reply.recent![0].id }, connected)).rejects.toThrow()
+  })
+  test('offers an active pane with its generation but never a launch handle for it', async () => {
+    mock.account = mock.bound = 'private-id'
+    mock.session = sessionId
+    const pane = await currentPane()
+    const item = (await execute(query, connected)).recent![0]
+    expect(item.open).toEqual({ workspaceId: 'one', paneId: 'pane', generation: pane.generation })
+    await expect(execute({ ...list, op: 'thread.get', recentId: item.id }, connected)).rejects.toThrow()
+    expect(mock.readRecent).not.toHaveBeenCalled()
+  })
+  test('binds previews and tool reads to the selected revision and invalidates preview handles on a new filter', async () => {
+    const item = (await execute(query, connected)).recent![0]
+    const open = { ...list, op: 'thread.get' as const, recentId: item.id }
+    await execute(open, connected)
+    expect(mock.readRecent).toHaveBeenCalledWith('private path', 'codex', sessionId, 'private-id', undefined, 'private-revision')
+    const detail = 'a'.repeat(64)
+    mock.recentTool.mockResolvedValueOnce({ state: 'ok', result: [] })
+    await execute({ ...open, op: 'tool.get', detail }, connected)
+    expect(mock.recentTool).toHaveBeenCalledWith('private path', 'codex', sessionId, 'private-id', detail, 'private-revision')
+    await expect(execute({ ...open, op: 'session.resume' }, connected)).rejects.toThrow()
+    await execute({ ...query, resumeQuery: { agent: 'codex' } }, connected)
+    await expect(execute(open, connected)).rejects.toThrow()
+  })
+  test.each(['launch', 'expired', 'unavailable', 'active', 'detached', 'removed', 'logout', 'replaced', 'disconnect', 'file'])(
+    'rechecks the exact launch rights at commit (%s)', async mode => {
+      const statuses = { 'codex:private-id': { identity: 'test', state: 'connected' as const } }
+      useAgentAccountsStore.setState({ statuses })
+      const item = (await execute(query, connected)).recent![0]
+      const q = { ...list, op: 'session.split' as const, agent: item.agent, account: item.account,
+        recentId: item.id, paneId: 'pane', generation: await generation() }
+      let online = true
+      mock.verifyResume.mockImplementationOnce(async () => {
+        if (mode === 'expired') clock += 300000
+        if (mode === 'unavailable') useAgentAvailabilityStore.setState({ availability: { codex: false } })
+        if (mode === 'active') mock.session = sessionId
+        if (mode === 'detached') mock.detached.mockResolvedValue([{ terminalId: 'other' }])
+        if (mode === 'removed') useAgentAccountsStore.setState({ accounts: [] })
+        if (mode === 'logout') useAgentAccountsStore.setState({ statuses: {} })
+        if (mode === 'replaced') mock.generation = 'run2'
+        if (mode === 'disconnect') online = false
+        return mode !== 'file'
+      })
+      if (mode === 'launch') {
+        expect((await execute(q, connected)).created?.paneId).toBe('new')
+        expect(mock.verifyResume).toHaveBeenCalledWith('private path', 'codex', sessionId, 'private-id', entry.revision, true)
+        expect(mock.split).toHaveBeenCalledWith('pane', 'horizontal', 'codex', 'one', { accountId: 'private-id' }, 'pane', sessionId)
+        await expect(execute(q, connected)).rejects.toThrow()
+        expect(mock.split).toHaveBeenCalledOnce()
+      } else {
+        await expect(execute(q, () => online)).rejects.toThrow()
+        expect(mock.split).not.toHaveBeenCalled()
+      }
+      expect(mock.transferResume).not.toHaveBeenCalled()
+      useAgentAccountsStore.setState({ statuses: {} })
+    })
+  test.each(['ok', 'unconfirmed', 'revoked', 'changed copy', 'failed'])(
+    'gates cross-account transfers on confirmation and verifies the result (%s)', async mode => {
+      const [def] = await codexChoices()
+      const item = (await execute(query, connected)).recent![0]
+      const q = { ...list, op: 'session.split' as const, agent: item.agent, account: def, recentId: item.id,
+        paneId: 'pane', generation: await generation(), confirmed: mode === 'unconfirmed' ? undefined : true }
+      mock.transferResume.mockImplementationOnce(async (_folder, _session, _to, valid) => {
+        if (mode === 'revoked') mock.generation = 'run2'
+        return valid() && mode !== 'failed'
+      })
+      if (mode === 'changed copy') mock.verifyCopy.mockResolvedValueOnce(false)
+      if (mode === 'ok') {
+        expect((await execute(q, connected)).created?.paneId).toBe('new')
+        expect(mock.transferResume).toHaveBeenCalledWith('private path', { agentId: 'codex', sessionId,
+          accountId: 'private-id', revision: 'private-revision' }, undefined, expect.any(Function))
+        expect(mock.verifyCopy).toHaveBeenCalledWith('private path', 'codex', sessionId, undefined, 'private-history', true)
+        expect(mock.split).toHaveBeenCalledWith('pane', 'horizontal', 'codex', 'one', {}, 'pane', sessionId)
+      } else {
+        await expect(execute(q, connected)).rejects.toThrow()
+        expect(mock.split).not.toHaveBeenCalled()
+        if (mode === 'unconfirmed') expect(mock.transferResume).not.toHaveBeenCalled()
+      }
+    })
+  test.each([true, false])('requires an explicit choice on a shared history without a verified owner (%s)', async confirmed => {
+    mock.listCatalog.mockResolvedValueOnce({ omitted: [], sessions: [{ ...entry, ownerAccountId: undefined, accountIds: [null, 'private-id'] }] })
+    const [, named] = await codexChoices()
+    const item = (await execute(query, connected)).recent![0]
+    expect(item.shared).toBe(true)
+    expect(item.account).toBeUndefined()
+    const q = { ...list, op: 'session.split' as const, agent: item.agent, account: named, recentId: item.id,
+      paneId: 'pane', generation: await generation(), confirmed: confirmed || undefined }
+    if (confirmed) expect((await execute(q, connected)).created?.paneId).toBe('new')
+    else await expect(execute(q, connected)).rejects.toThrow()
+    expect(mock.transferResume).not.toHaveBeenCalled()
+  })
+})
 afterEach(() => {
   clearPeerCatalogs()
   vi.restoreAllMocks()
