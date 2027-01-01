@@ -29,6 +29,8 @@ export interface SwitchBinding {
 }
 
 export interface TransferGuard {
+  /** Source transcript revision from a verified Resume selection. */
+  revision?: string
   poolId?: string
   joining: boolean
   binding?: SwitchBinding
