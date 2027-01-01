@@ -202,7 +202,8 @@ export interface PaneFacts {
  *  unavailable (limit, block, logged out) while it was queued. `cancelled`:
  *  the user cancelled the queued switch (only reported to the pool observer;
  *  the runner never returns it). */
-export type DropReason = 'closed' | 'agent-changed' | 'session-changed' | 'restarted' | 'done' | 'account-changed' | 'target-unavailable' | 'cancelled'
+export type SourceDrop = 'source-reset' | 'outdated'
+export type DropReason = 'closed' | 'agent-changed' | 'session-changed' | 'restarted' | 'done' | 'account-changed' | 'target-unavailable' | SourceDrop | 'cancelled'
 
 /** Why a queued switch no longer applies to its pane, or null while it does. */
 export function invalidates(p: PendingSwitch, pane: PaneFacts | undefined): DropReason | null {

@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { requestSwitch, switchHold, type DropReason, type PendingSwitch, type SwitchSnapshot } from '@/lib/account-switch'
+import { requestSwitch, switchHold, type DropReason, type PendingSwitch, type SourceDrop, type SwitchSnapshot } from '@/lib/account-switch'
 import { runSwitch, type SwitchDeps, type SwitchOutcome } from '@/lib/account-switch-runner'
 import { readResumeAfterSwitch, resumeEnv } from '@/lib/account-switch-prefs'
 import { collectLeaves } from '@/lib/layout-tree'
@@ -10,7 +10,8 @@ import { answerOwnershipDialog } from '@/lib/account-ownership-answer'
 import { readOwnershipDialog, readShareConsent } from '@/lib/account-ownership-dialog'
 import { devLog } from '@/lib/dev-log'
 import { poolLog } from '@/tauri/diagnostics'
-import { poolErrorClass, type PoolLogValue } from '@/lib/pool-log'
+import { poolErrorClass, rotationLog, type PoolLogValue } from '@/lib/pool-log'
+import { usePoolRotationStore } from '@/store/pool-rotation-store'
 import { clearSessionTurns, noteSessionReported, noteSessionTurn, pruneSessionTurns, sessionUnused } from '@/lib/session-turns'
 import { createSessionProofs } from '@/lib/session-proof'
 import { ownDraft } from '@/lib/own-draft'
@@ -181,9 +182,9 @@ const boundLogged = new WeakSet<PendingSwitch>()
 
 /** SWA-114: the pool rotation runtime decides whether a pool target is
  *  still usable (it owns the pool lookup); fail closed while unmounted. */
-let poolTargetCheck: ((p: PendingSwitch) => boolean) | undefined
+let poolTargetCheck: ((p: PendingSwitch) => boolean | SourceDrop) | undefined
 
-export function setPoolTargetCheck(fn: ((p: PendingSwitch) => boolean) | undefined): void {
+export function setPoolTargetCheck(fn: typeof poolTargetCheck): void {
   poolTargetCheck = fn
 }
 
@@ -277,6 +278,8 @@ const DROP_COPY: Record<DropReason, string> = {
   restarted: 'the pane was restarted',
   'account-changed': 'the subscription was changed meanwhile',
   'target-unavailable': 'the target account is no longer available',
+  'source-reset': 'the source account is resetting',
+  outdated: 'the source account no longer meets the rotation criteria',
   cancelled: ''
 }
 
@@ -337,7 +340,7 @@ function settle(p: PendingSwitch, outcome: SwitchOutcome): void {
  *  user's own picks included, or a pane changes account without a trace:
  *  hold CHANGES only, so the 2 s recheck does not flood it. */
 function logOutcome(p: PendingSwitch, outcome: SwitchOutcome, prevHold: string | null): void {
-  const by: Record<string, PoolLogValue> = p.source === 'user' ? { source: 'user' } : {}
+  const by: Record<string, PoolLogValue> = p.source === 'user' ? { source: 'user' } : rotationLog(usePoolRotationStore.getState().get(p.terminalId))
   switch (outcome.kind) {
     case 'held':
       if (outcome.hold !== prevHold) poolLog(p.terminalId, 'held', { hold: outcome.hold, ...by })
@@ -482,7 +485,7 @@ export function requestPoolSwitch(terminalId: string, to: string | undefined, co
     },
     switchHold(snapshot(terminalId), Date.now())
   )
-  poolLog(terminalId, 'queued', { hold: usePendingSwitchStore.getState().hold[terminalId] ?? null })
+  poolLog(terminalId, 'queued', { hold: usePendingSwitchStore.getState().hold[terminalId] ?? null, ...rotationLog(usePoolRotationStore.getState().get(terminalId)) })
   tickAccountSwitches()
   return true
 }

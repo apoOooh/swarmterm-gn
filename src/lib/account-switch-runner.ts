@@ -16,6 +16,7 @@ import {
   LIMITED_HOLD_MAX_MS,
   switchHold,
   type DropReason,
+  type SourceDrop,
   type PaneFacts,
   type PendingSwitch,
   type TransferProfiles,
@@ -44,7 +45,7 @@ export interface SwitchDeps {
   /** SWA-114: is a pool switch's target still usable? Asked in both gates,
    *  so a target that hit its limit during the copy is never applied.
    *  Absent = always (user picks are never second-guessed). */
-  targetOk?: (p: PendingSwitch) => boolean
+  targetOk?: (p: PendingSwitch) => boolean | SourceDrop
   /** Pool switch off an account that hit its hard limit or is blocked
    *  (`waiveHolds`). Absent = never. */
   limited?: (p: PendingSwitch) => boolean
@@ -68,7 +69,10 @@ function gate(p: PendingSwitch, deps: SwitchDeps): SwitchOutcome | null {
   if (reason !== null) return { kind: 'dropped', reason }
   if (deps.bindingValid && !deps.bindingValid(p)) return { kind: 'dropped', reason: 'target-unavailable' }
   if (p.remote && !p.remote.authorized()) return { kind: 'dropped', reason: 'target-unavailable' }
-  if ((p.source === 'pool' || p.joinPoolId !== undefined) && deps.targetOk !== undefined && !deps.targetOk(p)) return { kind: 'dropped', reason: 'target-unavailable' }
+  if ((p.source === 'pool' || p.joinPoolId !== undefined) && deps.targetOk !== undefined) {
+    const result = deps.targetOk(p)
+    if (result !== true) return { kind: 'dropped', reason: result || 'target-unavailable' }
+  }
   const now = deps.now()
   const limited = p.source === 'pool' && deps.limited !== undefined && deps.limited(p)
   const snapshot = deps.snapshot(p.terminalId)

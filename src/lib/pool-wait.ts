@@ -9,7 +9,10 @@
  * pane re-checks on a fixed interval instead of guessing.
  */
 import type { AccountPool } from '@/tauri/accounts'
-import { memberAvailability, nextPoolAccount, type MemberLookup } from './account-pool'
+import { memberAvailability, nextPoolAccount, weeklyThreshold, type MemberLookup } from './account-pool'
+import { usageWindow } from './account-usage'
+import { limitCycleKey } from './pool-switch'
+import { SOURCE_RESET_GUARD_MS } from './pool-wrapup'
 import type { MemberId, PoolRotation } from './pool-rotation'
 import { poolWaitKey } from './pool-wait-storage'
 
@@ -35,8 +38,9 @@ export function poolUsageResets(pool: AccountPool, lookup: MemberLookup, now: nu
   const out: number[] = []
   for (const member of pool.members) {
     const usage = lookup(member)?.usage
-    for (const w of [usage?.fiveHour, usage?.sevenDay]) {
-      if (!w || !w.resetsAt || !Number.isFinite(w.pct) || w.pct < pool.threshold) continue
+    for (const [key, threshold] of [['fiveHour', pool.threshold], ['sevenDay', weeklyThreshold(pool)]] as const) {
+      const w = usageWindow(usage, key, now)
+      if (!w?.resetsAt || w.pct < threshold) continue
       const ms = w.resetsAt * 1000
       if (ms > now) out.push(ms)
     }
@@ -62,7 +66,7 @@ export interface DueInput {
   lookup: MemberLookup
   now: number
   /** Explicit skips stay hidden. A previously left account may have reset. */
-  rotation?: Pick<PoolRotation, 'skipped' | 'leftAccounts'>
+  rotation?: Pick<PoolRotation, 'skipped' | 'leftAccounts' | 'cycleKey' | 'resumeAt' | 'trigger'>
   /** Last time the pane's agent started working (epoch ms). */
   workingSince?: number
   /** A prior phase or a previous app run already observed a replacement turn. */
@@ -84,8 +88,16 @@ export function decideOnDue(input: DueInput): DueDecision {
   const visible: MemberLookup = (m) => (m !== current && rotation?.skipped.includes(m) ? undefined : lookup(m))
   const next = nextPoolAccount(pool, current, visible, now)
   const own = lookup(current)
-  const ownState = own && pool.members.includes(current) ? memberAvailability(own, pool.threshold, now).state : 'unavailable'
-  if (ownState === 'available') return { kind: 'continue-same' }
+  const self = own && pool.members.includes(current) ? memberAvailability(own, pool, now) : undefined
+  const ownState = self?.state
+  // A free target must not shorten a wait for this pane's own imminent
+  // recovery. The cycle and grace deadline survive a restart together.
+  const limited = rotation?.trigger === 'hard-limit' || rotation?.trigger === 'blocked'
+  if (limited && self?.until && self.until <= now + SOURCE_RESET_GUARD_MS) {
+    return { kind: 'reschedule', resumeAt: self.until + RESET_GRACE_MS, known: true }
+  }
+  const ownReset = limited && rotation.resumeAt && rotation.cycleKey === limitCycleKey(current, rotation.resumeAt - RESET_GRACE_MS)
+  if (ownState === 'available' || (ownReset && ownState === 'unknown')) return { kind: 'continue-same' }
   if (next.account !== undefined && next.state === 'available') return { kind: 'switch', target: next.account }
   if (ownState === 'unknown') return { kind: 'continue-same' }
   if (next.account !== undefined) return { kind: 'switch', target: next.account }

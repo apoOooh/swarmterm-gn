@@ -33,7 +33,7 @@ export function suppressionEnd(r: PoolRotation, member: MemberId, now: number): 
   const pool = poolById(r.poolId)
   if (pool) {
     const input = currentMemberLookup(pool)(member)
-    if (input) return memberAvailability(input, pool.threshold, now).until ?? now + UNKNOWN_RECHECK_MS
+    if (input) return memberAvailability(input, pool, now).until ?? now + UNKNOWN_RECHECK_MS
   }
   return now + UNKNOWN_RECHECK_MS
 }
@@ -49,7 +49,7 @@ export function canContinue(poolId: string, member: MemberId, identity?: string)
   const pool = poolById(poolId)
   if (!pool?.members.includes(member) || (identity && identity !== memberIdentity(member))) return false
   const input = currentMemberLookup(pool)(member)
-  return !!input && memberAvailability(input, pool.threshold, Date.now()).state !== 'unavailable'
+  return !!input && memberAvailability(input, pool, Date.now()).state !== 'unavailable'
 }
 
 /** Match only Claude's live ruled composer and its exact retry footer. */
