@@ -63,6 +63,24 @@ function pane(opts: { respawnAt?: number; showDialog?: boolean; dialogAt?: numbe
 }
 
 describe('answerOwnershipDialog', () => {
+  it.each(['bare', 'full', 'bare then full', 'full then bare', 'wrong login', 'wrong consent', 'wrong org'])(
+    'checks wrapped ownership and consent labels against the same profile (%s)', async mode => {
+      const { deps, writes } = pane({ consent: true })
+      const email = 'personal@example.test'
+      const full = email + ' (Personal Org)'
+      const owner = mode === 'wrong login' ? 'other@example.test' : mode.startsWith('full') ? full : email
+      const share = mode === 'wrong consent' ? 'other@example.test' : mode === 'wrong org' ? email + ' (Other)' : mode.endsWith('full') ? full : email
+      const screen = deps.screen
+      deps.screen = () => screen()
+        .replace('Logged in as  me (Org)', 'Logged in as  ' + owner.replace('@', '@\n  '))
+        .replace('Copy to me (Org) and continue', 'Copy to ' + owner + ' and\n  continue')
+        .replace('session to me (Org)', 'session to ' + share.replace('example', 'exam\n  ple'))
+      deps.recipientMatches = async label => label === email || label === full
+      await answerOwnershipDialog(1, 'carried', deps)
+      expect(writes).toEqual(mode === 'wrong login' ? [] : mode.startsWith('wrong') ?
+        [KEY_DOWN, KEY_DOWN, KEY_ENTER] : [KEY_DOWN, KEY_DOWN, KEY_ENTER, KEY_UP, KEY_ENTER])
+    })
+
   it('waits for the new generation, moves to "Copy to … and continue" and confirms once', async () => {
     const { deps, writes } = pane()
     expect(await answerOwnershipDialog(1, 'carried', deps)).toMatchObject({ kind: 'answered' })
