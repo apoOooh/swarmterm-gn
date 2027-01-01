@@ -110,7 +110,7 @@ const retryBanner = /^⚠\uFE0F?usagelimitreached·limitresets([a-z0-9,:]{3,16})
 // Never ignore a trailing dialog.
 const retryStatus = [
   /^(?:5h|7d)(?:--|[█░]{1,32}\d{1,3}%(?:(?:now|(?:\d+[dhm]){1,2})(?:left)?)?)$/,
-  /^(?:opus|sonnet|haiku|fable)\d+(?:\.\d+)?(?:\(\d+[km]\))?(?:low|medium|high|xhigh|max|auto)?(?:[█░]{1,32}|ctx)(?:—|\d+(?:\.\d+)?[km]?\/\d+(?:\.\d+)?[km]?(?:\d{1,3}%)?)(?:\(\$\d+\.\d\d\))?$/,
+  /^(?:opus|sonnet|haiku|fable)\d+(?:\.\d+)?(?:\(\d+[km](?:context)?\))?(?:low|medium|high|xhigh|max|auto)?(?:[█░]{1,32}|ctx)(?:—|\d+(?:\.\d+)?[km]?\/\d+(?:\.\d+)?[km]?(?:\d{1,3}%)?)(?:\(\$\d+\.\d\d\))?$/,
   /^cache(?:\d{1,3}%)?\((?:cold|warm(?:now|(?:\d+[dhm]){1,2})(?:left)?)\)$/,
   /^agents(?:loading\.{3}|\d+(?:\(\d+total(?:,\d+(?:\.\d+)?[km]?,\$\d+\.\d\d)?\))?)$/,
   /^agents\d+\(≈\d+(?:\.\d+)?[km]?,≈\$\d+\.\d\d\)$/,
@@ -120,7 +120,7 @@ const retryStatus = [
   /^\0$/,
   /^(?:⏵⏵(?:automode|acceptedits|bypasspermissions)|⏸(?:manual|plan)mode)on(?:\(shift\+tabtocycle\))?(?:·\?forshortcuts)?(?:·←(?:for|\d+)agents?)?$/,
   // A narrow pane cuts a long row off. What is left holds numbers only.
-  /^(?:opus|sonnet|haiku|fable)\d+(?:\.\d+)?(?:\(\d+[km]\))?(?:low|medium|high|xhigh|max|auto)?(?:[█░]{1,32}|ctx)[\d.km/%($]*…$/,
+  /^(?:opus|sonnet|haiku|fable)\d+(?:\.\d+)?(?:\(\d+[km](?:context)?\))?(?:low|medium|high|xhigh|max|auto)?(?:[█░]{1,32}|ctx)[\d.km/%($]*…$/,
   /^agents\d+\((?:≈?\d+(?:\.\d+)?[km]?)?(?:t(?:o(?:t(?:a(?:l)?)?)?)?)?[\d.km,$≈]*…$/,
 ]
 

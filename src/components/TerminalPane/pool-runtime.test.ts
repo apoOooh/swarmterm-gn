@@ -624,6 +624,72 @@ describe('pool switch runtime', () => {
     'Continuing automatically at ' + when + ' · esc', 'to cancel' + extra
   ].join('\n')
 
+  const reset = NOW + 5 * 3_600_000
+  function fixedLimit() {
+    useAppStore.getState().setPanePool(leaf().id, undefined)
+    rotations().drop(id())
+    start()
+    limit()
+    expect(io.setBlock).toHaveBeenCalledWith('a', reset, loginA)
+    useAccountPoolStore.setState({ blocks: { a: reset } })
+    vi.setSystemTime(NOW + 78_000)
+    expect(current()).toBeUndefined()
+    expect(io.transfer).not.toHaveBeenCalled()
+  }
+
+  function joinAfterLimit() {
+    expect(useAppStore.getState().setPanePool(leaf().id, 'p')).toEqual({ joined: true })
+    // The wrap-up tick creates the rotation entry on membership.
+    rotations().ensure(id(), 'p', leaf().accountId ?? null)
+    tickPoolRotations()
+  }
+
+  it('continues the interrupted fixed pane once on joining a pool, even after the timer disappears', async () => {
+    fixedLimit()
+    joinAfterLimit()
+    await flush()
+    expect(current()).toMatchObject({ trigger: 'hard-limit', phase: 'switching' })
+    expect(leaf().accountId).toBe('b')
+    session()
+    agent('idle')
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(io.deliver).toHaveBeenCalledOnce()
+    expect(io.deliver.mock.calls[0][2]).toContain('Your previous turn was cut off')
+  })
+
+  it.each(['work', 'late event', 'session', 'spawn', 'login', 'expiry', 'cleared block', 'other pane'])(
+    'does not forward a fixed pane cutoff after %s', async reason => {
+      fixedLimit()
+      if (reason === 'work' || reason === 'late event') {
+        agent('working')
+        agent('idle', Date.now() + 100)
+        vi.setSystemTime(Date.now() + 5000)
+        if (reason === 'late event') io.limit.forEach(cb => cb({ terminalId: id(), spawnId: io.spawn, sessionId: 's',
+          atMs: NOW, identity: loginA, window: 'five-hour' }))
+      }
+      if (reason === 'session') update({ sessionId: 'other' })
+      if (reason === 'spawn') io.spawn = 'replacement'
+      if (reason === 'login') useAgentAccountsStore.setState({ statuses: {
+        'claude-code:a': { state: 'connected', identity: 'c'.repeat(64) }
+      } })
+      if (reason === 'expiry') vi.setSystemTime(reset + 1)
+      if (reason === 'cleared block') useAccountPoolStore.setState({ blocks: {} })
+      if (reason === 'other pane') {
+        update({ terminalId: 'sibling' })
+        agent('idle', NOW)
+      }
+      // Another pane can keep the account blocked after our own cutoff ends.
+      useAccountPoolStore.setState({ blocks: { a: reset + 60_000 } })
+      joinAfterLimit()
+      await flush()
+      expect(current()).toMatchObject({ trigger: 'blocked', phase: 'switching' })
+      session(leaf().resumeSessionId)
+      agent('idle')
+      await flush()
+      expect(current()?.phase).toBe('idle')
+      expect(io.deliver).not.toHaveBeenCalled()
+    })
+
   it.each([
     ['threshold', retry('1am', ' · /usage-credits to continue now\n⎇ dev | mcp ✓')],
     ['member', retry('13:30', ' · /usage-credits to continue now')],

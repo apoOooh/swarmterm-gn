@@ -912,6 +912,19 @@ describe('CLI queues in a narrow pane', () => {
   })
 })
 
+it('recognizes Claude scheduled retry across terminal widths with compact status', () => {
+  const footer = ['⚠ Usage limit reached · limit resets 4:20pm',
+    'Continuing automatically at 4:20pm · esc to cancel · /usage-credits to continue now',
+    'mcp ✓ | Opus 5.6 (1M context) ctx 220k/1.0M 22%']
+  for (let width = 20; width <= 120; width++) {
+    const wrap = (row: string) => row.match(new RegExp('.{1,' + width + '}', 'gu'))!
+    const rows = [rule, '❯ ', rule, ...footer.flatMap(wrap)]
+    const live = { rows, cursor: 1, cols: width, plain: (i: number) => rows[i] }
+    expect(readInput('claude-code', live).input, String(width)).toBe('message')
+    expect(readInput('claude-code', { ...live, rows: [...rows, ...wrap('Enter to confirm · Esc to cancel')] }).composer).toBeUndefined()
+  }
+})
+
 it('distinguishes Claude scheduled retry from a menu only inside a verified composer', () => {
   const footer = ['⚠ Usage limit reached · limit resets 1am', 'Continuing automatically at 1am · esc',
     'to cancel · /usage-credits to continue', 'now']
