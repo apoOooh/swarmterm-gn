@@ -2,10 +2,12 @@ import { cancelAccountSwitch, confirmRemoteSwitch, requestAccountSwitch } from '
 import type { PendingSwitch } from '@/lib/account-switch'
 import { findLeaf, type LeafNode } from '@/lib/layout-tree'
 import { poolErrorClass } from '@/lib/pool-log'
+import { bindResumeTransfers } from '@/lib/session-transfer'
 import {
   getTerminalDraftInfo, getRemoteInput, getRemoteScreen, getTerminalAccountId, getTerminalAgentId, getTerminalGeneration, getTerminalSpawnId, getTerminalStatus,
 } from '@/lib/terminal-registry'
 import { useAgentStateStore } from '@/store/agent-state-store'
+import { useAgentAccountsStore } from '@/store/agent-accounts-store'
 import { useSubagentStore } from '@/store/subagent-store'
 import { useTerminalTypingStore } from '@/store/terminal-typing-store'
 import { TYPING_QUIET_MS } from '@/lib/war-room-nudge'
@@ -13,21 +15,23 @@ import { useAppStore } from '@/store/app-store'
 import { usePendingSwitchStore } from '@/store/pending-switch-store'
 import { isTerminalAgentAlive } from '@/tauri/terminal'
 import { random, valid } from './channel'
-import { inspectLaunch, launchOptions, resolveLaunch, resolvePool, sameLaunch } from './launch'
+import { inspectLaunch, launchOptions, pickRevision, resolveLaunch, resolvePool, sameLaunch } from './launch'
 import { profileDirectory } from './profile'
 import { panePool, pickedPool, poolHas, rotatePane } from './pools'
 import { fail, supported, switchProblems, switchReasons, type PaneAccountState, type Request } from './protocol'
 
 export type AccountStamp = { key: string; pending?: PendingSwitch; token: string }
 
-// Manual picks can confirm a draft or subagents. A pool can confirm
-// only a specific set of background jobs in its original pane.
+// The runner issues a background revision only for a pool move or a
+// verified limited manual pick. Bind it to the original pane and spawn.
 function allowsHold(p: PendingSwitch, pane: LeafNode, hold: string) {
   if (p.force || p.remote?.allowHold) return false
   if (hold !== 'background') return p.source === 'user' && (hold === 'draft' || hold === 'subagents')
   const pool = p.source === 'pool' ? p.poolId : p.joinPoolId
+  const eligible = pool ? pool === pane.poolId :
+    p.source === 'user' && p.poolId === undefined && p.joinPoolId === undefined && pane.poolId === undefined
   return !!p.backgroundRevision && !p.backgroundApproval &&
-    p.agentId === 'claude-code' && !!pool && pool === pane.poolId &&
+    p.agentId === 'claude-code' && eligible &&
     !!p.spawnId && p.spawnId === getTerminalSpawnId(pane.terminalId)
 }
 
@@ -37,16 +41,19 @@ function forceBinding(tid: string, hold: string, state?: { state: string; sinceM
   const typing = useTerminalTypingStore.getState()
   const info = getTerminalDraftInfo(tid)
   const last = typing.lastKeyAt[tid]
-  if (state?.state !== 'idle' || !info || info.composing || typing.dirty[tid] ||
+  if (!state || !info || info.composing || typing.dirty[tid] ||
       (last !== undefined && Date.now() - last < TYPING_QUIET_MS)) return
   const screen = getRemoteScreen(tid)
   const input = getRemoteInput(tid)
+  const retry = hold === 'background' && input?.retry === true &&
+    (state.state === 'working' || state.state === 'blocked')
+  if (state.state !== 'idle' && !retry) return
   if (!screen || screen.held || screen.menu || screen.requestedAt !== undefined || !input?.composer ||
       input.question || input.menu || input.queue || input.list || input.input === 'answer') return
   const { empty, text } = input.composer
   if (hold === 'draft' ? empty || !text.trim() : !empty) return
   const agents = useSubagentStore.getState().byId[tid]
-  return JSON.stringify([state.sinceMs, typing.inputRev[tid], agents, text])
+  return JSON.stringify([state.state, state.sinceMs, typing.inputRev[tid], agents, text])
 }
 
 export function paneAccount(
@@ -62,7 +69,7 @@ export function paneAccount(
   }
   const current = handle(accountId)
   if (!current) return
-  const { byId, hold, error } = usePendingSwitchStore.getState()
+  const { byId, hold, error, recovery } = usePendingSwitchStore.getState()
   const pending = byId[tid]
   const reason = hold[tid]
   const session = pane.sessionId ?? pane.resumeSessionId
@@ -81,6 +88,7 @@ export function paneAccount(
     // Without a conversation the desktop restarts immediately, bypassing
     // scheduler holds. Never take that shortcut from a phone.
     canSwitch: !!session && generation !== undefined,
+    recovery: recovery?.[tid],
     failed: failure ? true : undefined,
     problem: problem && Object.hasOwn(switchProblems, problem) ? problem as keyof typeof switchProblems : undefined,
     pending: pending && { target: handle(pending.to), canForce: binding ? true : undefined,
@@ -161,8 +169,20 @@ function remoteSwitch(leaf: LeafNode, to: string | undefined, allowed: () => boo
     : requestAccountSwitch(leaf.terminalId, to, remote, poolId)
 }
 
+const PICK_RECONNECT_MS = 5 * 60_000
+
+// Capture both local login identities before queuing so the scheduler and
+// native transfer can check them even after the wire handles are gone.
+async function fixedPick(leaf: LeafNode, cwd: string, agentId: string, to: string | undefined) {
+  const row = { agentId, cwd, sessionId: leaf.sessionId ?? leaf.resumeSessionId ?? fail(),
+    fromAccountId: leaf.accountId, accountId: to, moved: true }
+  const bindings = await bindResumeTransfers([row], useAgentAccountsStore.getState).catch(fail)
+  return bindings.get(row)?.canCommit ?? fail()
+}
+
 export async function switchAccount(
-  q: Request, leaf: LeafNode, cwd: string, view: PaneAccountState, guard: () => void, active: () => boolean,
+  q: Request, leaf: LeafNode, cwd: string, view: PaneAccountState, guard: () => void,
+  active: () => boolean, samePane: () => boolean,
 ) {
   const { agent, account, id } = q
   const { terminalId: tid } = leaf
@@ -176,6 +196,7 @@ export async function switchAccount(
   const cancel = q.op === 'account.cancel'
   if (cancel || force ? view.pending?.target !== account : account === view.current || account === view.pending?.target) fail()
   if (!cancel) await Promise.all([inspectLaunch(cwd, source), inspectLaunch(cwd, target)])
+  const bound = !cancel && !force ? await fixedPick(leaf, cwd, source.agentId, to) : undefined
   if (!await isTerminalAgentAlive(tid)) fail()
   guard()
   if (resolveLaunch(agent, account) !== target || resolveLaunch(agent, view.current) !== source) fail()
@@ -192,8 +213,17 @@ export async function switchAccount(
     if (!confirmRemoteSwitch(pending, { ...remote, allowHold: hold })) fail()
   } else if (cancel) cancelAccountSwitch(tid)
   else {
-    const catalog = launchOptions()
-    const move = remoteSwitch(leaf, to, () => active() && launchOptions() === catalog)
+    if (!bound?.() || !samePane()) fail()
+    const revision = pickRevision()
+    const accepted = Date.now()
+    const started = performance.now()
+    const move = remoteSwitch(leaf, to, () => {
+      // The original live controller can keep waiting. Reconnecting never
+      // renews this deadline, even if the same phone comes back.
+      const age = Date.now() - accepted
+      const recent = age >= 0 && age < PICK_RECONNECT_MS && performance.now() - started < PICK_RECONNECT_MS
+      return (active() || recent) && samePane() && revision === pickRevision() && bound()
+    })
     if (view.pooled && !useAppStore.getState().setPanePool(leaf.id, undefined).joined) fail()
     move()
   }

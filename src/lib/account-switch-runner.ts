@@ -77,7 +77,7 @@ function gate(p: PendingSwitch, deps: SwitchDeps): SwitchOutcome | null {
   const reason = invalidates(p, deps.pane(p.terminalId))
   if (reason !== null) return { kind: 'dropped', reason }
   if (deps.bindingValid && !deps.bindingValid(p)) return { kind: 'dropped', reason: 'target-unavailable' }
-  if (p.remote && !p.remote.authorized()) return { kind: 'dropped', reason: 'target-unavailable' }
+  if (p.remote && !p.remote.authorized()) return { kind: 'dropped', reason: 'remote-authorization-lost' }
   if ((p.source === 'pool' || p.joinPoolId !== undefined) && deps.targetOk !== undefined) {
     const result = deps.targetOk(p)
     if (result !== true) return { kind: 'dropped', reason: result || 'target-unavailable' }

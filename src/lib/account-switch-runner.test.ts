@@ -350,11 +350,18 @@ it('pane accounts drop stale remote picks before transfer and again before rebin
   const d = deps()
   let valid = false
   const p = { ...pending, remote: { authorized: () => valid, profiles: { from: 'a', to: 'b' } } }
-  expect(await runSwitch(p, d)).toEqual({ kind: 'dropped', reason: 'target-unavailable' })
+  expect(await runSwitch(p, d)).toEqual({ kind: 'dropped', reason: 'remote-authorization-lost' })
   expect(d.transfer).not.toHaveBeenCalled()
   valid = true
   d.transfer = async () => { valid = false; return true }
-  expect(await runSwitch(p, d)).toEqual({ kind: 'dropped', reason: 'target-unavailable' })
+  expect(await runSwitch(p, d)).toEqual({ kind: 'dropped', reason: 'remote-authorization-lost' })
+  valid = true
+  d.transfer = async (_agent, _session, _from, _to, _profiles, _cwd, guard) => {
+    valid = false
+    expect(guard!.canCommit()).toBe(false)
+    throw Error('revoked')
+  }
+  expect(await runSwitch(p, d)).toEqual({ kind: 'dropped', reason: 'remote-authorization-lost' })
   expect(d.apply).not.toHaveBeenCalled()
 })
 

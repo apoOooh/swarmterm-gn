@@ -21,16 +21,21 @@ type Choice = {
 const handles = new Map<string, Choice>()
 let options: LaunchAgent[] | undefined
 let revision = 0
+let picks = 0
+export const pickRevision = () => picks
 
 // Keep handles stable across inventory polls. Invalidate between polls too:
 // deleting a profile and adding it back cannot resurrect a pending choice.
-export function clearLaunch() {
+export function clearLaunch({ keepPicks = false } = {}) {
+  if (!keepPicks) picks++
   revision++
   handles.clear()
   options = undefined
 }
 useAgentAccountsStore.subscribe((next, prev) => {
-  if (next.accounts !== prev.accounts || next.defaultNames !== prev.defaultNames || next.error !== prev.error)
+  if (next.accounts !== prev.accounts || next.defaultNames !== prev.defaultNames || next.error !== prev.error ||
+      (next.statuses !== prev.statuses && Object.entries(prev.statuses).some(([key, status]) =>
+        status.identity && next.statuses[key]?.identity !== status.identity)))
     clearLaunch()
 })
 useAgentAvailabilityStore.subscribe((next, prev) => {

@@ -206,8 +206,11 @@ forwards nothing for an earlier phone. The desktop decrypts in order and then ru
 requests in five lanes (`src/remote/lanes.ts`): search, recent-session scan,
 history, media and all writes. A request that waited 10 seconds is refused
 unexecuted. One that runs for 30 seconds (60 for the scan) loses its permission to
-act. An answered request keeps it while the same phone is connected, for work such
-as an account switch that waits for the agent. Only the latest waiting search runs.
+act. An accepted ordinary fixed-account switch can wait while the original
+connection remains live. Across reconnects it expires five minutes after
+acceptance. A phone must get fresh account handles on reconnect.
+An override always needs the original live connection.
+Only the latest waiting search runs.
 A subscription abandons a read after 30 seconds and tries again 30 seconds later.
 
 The gateway ignores control frames it does not know, from the PC and from phones
@@ -338,8 +341,8 @@ an uncertain send.
 | `watch` | Replace the subscription. Supply workspace, pane, generation and `text` of `chat` or `live` for content. `workspace.changed`, `thread.updated` and `pane.output.changed` carry replacement snapshots. |
 | `thread.get`, `pane.read` | Page through a transcript using `before`, or read up to 60,000 characters of live screen text. A page with `found: false` and `absent` belongs to a live conversation without a transcript yet. Without `absent` it is unavailable. |
 | `account.refresh` | Request a rate-limited read of local Codex usage. The watch carries updated percentages, sample times and resets on launch choices. |
-| `account.force` | Same target and revision as a queued manual switch. Requires `pending.canForce` and explicit `confirmed: true` to override a subagent or draft hold. |
-| `account.switch`, `account.cancel` | Include the live pane target, action, agent, opaque account handle and current `accountRevision`. Switches use the PC scheduler and may wait for a safe restart. |
+| `account.force` | Requires `pending.canForce`, the pending target, the current revision and explicit `confirmed: true` to override the displayed draft, subagents or set of background jobs. Consent expires on disconnect. |
+| `account.switch`, `account.cancel` | Include the live pane target, action, agent, opaque account handle and current `accountRevision`. Switches use the PC scheduler and may wait for a safe restart. After the queue clears, an optional `recovery` reports `restarting`, `copying`, `resuming` or `attention`. |
 | `pool.join`, `pool.leave`, `pool.rotate` | Same live target and `accountRevision` as an account switch, for Claude Code. Joining names `pool` and `poolRevision` from the `pools` of the launch choices. `rotate` is `switch`, `skip`, `pause`, `resume` or `cancel-wait`. The first two name the offered `account`. |
 | `pool.save`, `pool.delete`, `pool.unblock` | Manage pools without a pane. `pool` and `poolRevision` bind the change to the version shown. Omit both to create a pool. Save sends `name`, `members` (account handles in order), `threshold` and `whenExhausted`, plus `confirmed` when `pools.risk` is set. |
 | `file.search` | Search by `text` on a live pane and receive relative `path` and `directory` pairs. |
