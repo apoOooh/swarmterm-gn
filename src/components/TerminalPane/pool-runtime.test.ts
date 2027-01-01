@@ -84,7 +84,7 @@ vi.mock('@/tauri/sessions', () => ({
   },
   transferAgentSession: io.transfer,
   matchesClaudeRecipient: async (account: string, recipient: string, identity: string) =>
-    account === 'b' && recipient === "person@example.test (person@example.test's Organization)" && identity === 'b'.repeat(64)
+    account === 'b' && [ "person@example.test (person@example.test's Organization)", 'person@example.test' ].includes(recipient) && identity === 'b'.repeat(64)
 }))
 vi.mock('@/tauri/agent-state', () => ({
   onAgentSubagent: async () => () => {},
@@ -164,6 +164,7 @@ beforeEach(() => {
   vi.useFakeTimers()
   vi.setSystemTime(NOW)
   vi.clearAllMocks()
+  io.write.mockReset()
   Object.assign(io, { spawn: 'old', generation: 1, account: 'a', status: 'running', screen: '', draft: false, dialog: false, copying: false })
   const data = new Map<string, string>([['swarmterm.resumeAfterSwitch', 'ask']])
   vi.stubGlobal('window', Object.assign(new EventTarget(), {
@@ -173,7 +174,7 @@ beforeEach(() => {
   vi.stubGlobal('document', Object.assign(new EventTarget(), { hasFocus: () => false }))
   useNotificationPrefStore.setState(s => ({ prefs: { ...s.prefs, sound: false, system: false } }))
   usePoolRotationStore.setState({ byId: {}, handlers: {} })
-  usePendingSwitchStore.setState({ byId: {}, hold: {}, error: {} })
+  usePendingSwitchStore.setState({ byId: {}, hold: {}, error: {}, recovery: {} })
   useAgentStateStore.setState({ byId: {} })
   useAccountUsageStore.setState({ byAccount: {} })
   // A changed identity requests an inventory reread. Keep this runtime
@@ -623,7 +624,9 @@ describe('pool switch runtime', () => {
     }
   })
 
-  it.each(['startup', 'first message'])('carries interrupted work through both Claude prompts exactly once at %s', async mode => {
+  it.each(['startup', 'first message', 'fixed startup', 'fixed first message', 'fixed missing copy startup',
+    'fixed uncached startup', 'fixed fresh startup'])('carries interrupted work through both Claude prompts exactly once at %s', async mode => {
+    const fixed = mode.startsWith('fixed')
     window.localStorage.setItem('swarmterm.resumeAfterSwitch', 'full')
     useAgentAccountsStore.setState(s => ({ statuses: { ...s.statuses,
       'claude-code:b': { state: 'connected', identity: 'b'.repeat(64) } } }))
@@ -631,25 +634,37 @@ describe('pool switch runtime', () => {
     io.screen = retry('4:20pm', ' · /usage-credits to continue now\nmcp ✓ | Opus 5.6 (1M context) ctx 220k/1.0M 22%')
     useAccountSwitchScheduler()
     fixedLimit()
-    joinAfterLimit()
+    if (mode.includes('uncached')) {
+      useAgentAccountsStore.setState({ statuses: { 'claude-code:a': { state: 'connected', identity: loginA } } })
+      const read = vi.spyOn(useAgentAccountsStore.getState(), 'refreshStatus').mockImplementation(async () => {
+        const login = { state: 'connected' as const, identity: 'b'.repeat(64) }
+        useAgentAccountsStore.setState(s => ({ statuses: { ...s.statuses, 'claude-code:b': login } }))
+        return login
+      })
+      requestAccountSwitch(id(), 'b')
+      expect(read).toHaveBeenCalledWith('claude-code', 'b', false)
+      read.mockRestore()
+    } else if (fixed) requestAccountSwitch(id(), 'b')
+    else joinAfterLimit()
     await flush()
     expect(io.transfer).toHaveBeenCalledOnce()
     expect(leaf().accountId).toBe('b')
-    const target = "person@example.test (person@example.test's Organization)"
+    const target = fixed ? 'person@example.test' : "person@example.test (person@example.test's Organization)"
     const draw = (options: string[], selected: number) =>
       options.map((o, i) => (i === selected ? '❯ ' : '  ') + o).join('\n')
     const owner = (at: number) => [
       'This session belongs to another account', 'Started as    another account',
-      'Logged in as  person@example.test', "              (person@example.test's Organization)",
+      'Logged in as  person@example.test', fixed ? '' : "              (person@example.test's Organization)",
       draw(['Exit Claude Code', 'Change login', 'Copy to ' + target + ' and continue'], at),
       'enter to confirm · esc to exit'
     ].join('\n')
     const consent = (at: number) => [
       'Copy this session to ' + target + '?',
-      "Continuing this conversation in a new account shares its history, including the files that Claude read, with that account. Its organization's admins may be able to read it.",
+      'Continuing this conversation in a new account shares its history,', 'including',
+      'the files that Claude read, with that account.' + (fixed ? '' : " Its organization's admins may be able to read it."),
       draw(['Continue', 'Go Back'], at), 'enter to confirm · esc to cancel'
     ].join('\n')
-    const early = mode === 'startup'
+    const early = mode.endsWith('startup')
     io.screen = early ? owner(0) : ''
     agent(early ? 'blocked' : 'idle')
     await vi.advanceTimersByTimeAsync(800)
@@ -672,7 +687,22 @@ describe('pool switch runtime', () => {
     expect(io.write.mock.calls.map(([, spawn, key]) => [spawn, key])).toEqual(
       ['\x1b[B', '\x1b[B', '\r', '\x1b[A', '\r'].map(key => ['new', key]))
     expect(io.deliver).toHaveBeenCalledTimes(early ? 0 : 1)
+    if (mode.includes('missing copy')) {
+      agent('idle')
+      await vi.advanceTimersByTimeAsync(121_000)
+      expect(io.deliver).not.toHaveBeenCalled()
+      expect(usePendingSwitchStore.getState().recovery[id()]).toBe('attention')
+      return
+    }
     update({ sessionId: 'copy' })
+    if (mode.includes('fresh')) {
+      io.session.forEach(cb => cb({ terminalId: id(), agentId: 'claude-code', sessionId: 'copy',
+        spawnId: io.spawn, fresh: true, atMs: Date.now() }))
+      agent('idle')
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(io.deliver).not.toHaveBeenCalled()
+      return
+    }
     session('copy')
     agent('idle')
     await vi.advanceTimersByTimeAsync(10_000)
@@ -775,6 +805,117 @@ describe('pool switch runtime', () => {
     rotations().ensure(id(), 'p', leaf().accountId ?? null)
     tickPoolRotations()
   }
+
+  it.each(['blocked', 'working'] as const)('holds a fixed retry with background work and switches without Esc (%s)', async state => {
+    useAccountSwitchScheduler()
+    fixedLimit()
+    io.screen = retry('9:50pm', ' · /usage-credits to continue now\n⏵⏵ auto mode on · 4 background tasks · ← 5 agents · ↓ to manage\n● main\n○ Example-Dev-4 Opus 5.6 low ██░░░░░░ 252.8k/1.0M | completed\n2h21m\n    Polling example.log for benchmark rounds')
+    agent(state)
+    requestAccountSwitch(id(), 'b')
+    await flush()
+    expect(usePendingSwitchStore.getState().hold[id()]).toBe('background')
+    expect(io.transfer).not.toHaveBeenCalled()
+    io.screen = retry('9:50pm')
+    tickAccountSwitches()
+    await flush()
+    expect(leaf().accountId).toBe('b')
+    expect(io.write).not.toHaveBeenCalled()
+  })
+
+  it('keeps new work protected even if the previous countdown remains painted', async () => {
+    fixedLimit()
+    io.screen = retry('9:50pm')
+    agent('working')
+    io.session.forEach(cb => cb({ terminalId: id(), agentId: 'claude-code', sessionId: 's',
+      spawnId: io.spawn, prompt: true, atMs: Date.now() }))
+    requestAccountSwitch(id(), 'b')
+    await flush()
+    expect(io.transfer).not.toHaveBeenCalled()
+  })
+
+  it.each(['before', 'during', 'after', 'member before', 'member during'])('reads a missing fixed login locally (pick %s)', async timing => {
+    useAppStore.getState().setPanePool(leaf().id, undefined)
+    if (!timing.startsWith('member')) useAccountPoolStore.setState({ pools: [] })
+    else io.setBlock.mockImplementationOnce(async () => { useAccountPoolStore.setState({ blocks: { a: reset } }) })
+    useAgentAccountsStore.setState({ statuses: {} })
+    const read = vi.spyOn(useAgentAccountsStore.getState(), 'refreshStatus').mockImplementation(async () => {
+      await Promise.resolve()
+      useAgentAccountsStore.setState({ statuses: { 'claude-code:a': { state: 'connected', identity: loginA } } })
+      return useAgentAccountsStore.getState().statuses['claude-code:a']
+    })
+    try {
+      start()
+      if (timing.endsWith('before')) requestAccountSwitch(id(), 'b')
+      limit()
+      io.screen = retry('9:50pm', '\n⏵⏵ auto mode on · 4 background tasks · ← 5 agents · ↓ to manage')
+      if (timing.endsWith('during')) requestAccountSwitch(id(), 'b')
+      await flush()
+      if (timing === 'after') await vi.advanceTimersByTimeAsync(6000)
+      expect(read).toHaveBeenCalledWith('claude-code', 'a', false)
+      expect(read).toHaveBeenCalledOnce()
+      if (timing === 'after') requestAccountSwitch(id(), 'b')
+      await flush()
+      expect(usePendingSwitchStore.getState().hold[id()]).toBe('background')
+      io.screen = retry('9:50pm')
+      agent('working')
+      tickAccountSwitches()
+      await flush()
+      expect(leaf().accountId).toBe('b')
+    } finally { read.mockRestore() }
+  })
+
+  it('keeps probing the same build through a new turn even after the cutoff clears', async () => {
+    const jobs = vi.spyOn(terminal, 'terminalBackgroundWork').mockResolvedValue('build')
+    try {
+      useAccountSwitchScheduler()
+      fixedLimit()
+      requestAccountSwitch(id(), 'b')
+      await flush()
+      expect(usePendingSwitchStore.getState().hold[id()]).toBe('background')
+      agent('working')
+      await flush()
+      expect(usePendingSwitchStore.getState().hold[id()]).toBe('agent-working')
+      agent('idle')
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(usePendingSwitchStore.getState().hold[id()]).toBe('background')
+      expect(io.transfer).not.toHaveBeenCalled()
+      jobs.mockResolvedValue('')
+      tickAccountSwitches()
+      await flush()
+      expect(leaf().accountId).toBe('b')
+    } finally { jobs.mockRestore() }
+  })
+
+  it.each(['ask', 'new login', 'new turn', 'new prompt', 'unrelated session', 'ordinary', 'cancel replacement'])('skips fixed continuation on %s', async reason => {
+    if (reason !== 'ask') window.localStorage.setItem('swarmterm.resumeAfterSwitch', 'full')
+    useAgentAccountsStore.setState(s => ({ statuses: { ...s.statuses,
+      'claude-code:b': { state: 'connected', identity: 'b'.repeat(64) } } }))
+    useAccountSwitchScheduler()
+    if (reason === 'ordinary') {
+      useAppStore.getState().setPanePool(leaf().id, undefined)
+      start()
+    } else fixedLimit()
+    requestAccountSwitch(id(), 'b')
+    await flush()
+    expect(leaf().accountId).toBe('b')
+    const resumed = reason === 'unrelated session' ? 'other' : 's'
+    update({ sessionId: resumed })
+    session(resumed)
+    if (reason === 'new login') useAgentAccountsStore.setState({ statuses: {
+      'claude-code:b': { state: 'connected', identity: 'c'.repeat(64) }
+    } })
+    if (reason === 'new turn') agent('working')
+    if (reason === 'new prompt') io.session.forEach(cb => cb({ terminalId: id(), agentId: 'claude-code',
+      sessionId: 's', spawnId: io.spawn, prompt: true, atMs: Date.now() }))
+    if (reason === 'cancel replacement') {
+      agent('blocked')
+      requestAccountSwitch(id(), 'c')
+      usePendingSwitchStore.getState().drop(id())
+    }
+    agent('idle')
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(io.deliver).not.toHaveBeenCalled()
+  })
 
   it.each([true, false])('joins near reset without moving and continues only its own cutoff (own %s)', async own => {
     fixedLimit()

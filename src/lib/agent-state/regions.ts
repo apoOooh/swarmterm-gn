@@ -57,6 +57,12 @@ export const MORE_BELOW = /^─{3,} ↓ [\d.,]+k? more ─+$/
 // Only pair this shape with a real prompt and its closing rule.
 export const SHORT_CLAUDE_TITLE = /^─{0,2} \S.* ─+$/
 
+export function shortClaudeTitle(rows: readonly string[], top: number, lower: string, width?: (row: number) => number) {
+  const title = rows[top].trimEnd()
+  return /^─{3,}$/.test(lower) && SHORT_CLAUDE_TITLE.test(title) && /^❯(?:\s|$)/.test(rows[top + 1]) &&
+    (width?.(top) ?? title.length) === lower.length
+}
+
 // Claude sometimes leaves a complete message field, including the draft,
 // *below* a question. Only the options immediately touching that field via
 // their controls can own the keys. Older choices in the transcript cannot.
@@ -118,25 +124,65 @@ const retryStatus = [
   /^■(?:cached|written|input|output|thinking|text|tools)\d{1,3}%$/,
   /^mcp[✓✗…]$/,
   /^\0$/,
-  /^(?:⏵⏵(?:automode|acceptedits|bypasspermissions)|⏸(?:manual|plan)mode)on(?:\(shift\+tabtocycle\))?(?:·\?forshortcuts)?(?:·←(?:for|\d+)agents?)?$/,
+  /^(?:⏵⏵(?:automode|acceptedits|bypasspermissions)|⏸(?:manual|plan)mode)on(?:\(shift\+tabtocycle\))?(?:·\?forshortcuts)?(?:·←(?:for|\d+)agents?|·[1-9]\d*(?:backgroundtasks?|shells?)(?:·←[1-9]\d*agents?)?·↓tomanage)?$/,
   // A narrow pane cuts a long row off. What is left holds numbers only.
   /^(?:opus|sonnet|haiku|fable)\d+(?:\.\d+)?(?:\(\d+[km](?:context)?\))?(?:low|medium|high|xhigh|max|auto)?(?:[█░]{1,32}|ctx)[\d.km/%($]*…$/,
   /^agents\d+\((?:≈?\d+(?:\.\d+)?[km]?)?(?:t(?:o(?:t(?:a(?:l)?)?)?)?)?[\d.km,$≈]*…$/,
 ]
 
-export function claudeRetryFooter(rows: readonly string[]): boolean {
+const compact = (s: string) => s.replace(/[\s\u2800]/gu, '').toLowerCase()
+const helperName = /^\s*○\s+[\w.-]{1,64}(?=\s|$)/
+const helperMeter = /^(?:opus|sonnet|haiku|fable)\d+(?:\.\d+)?(?:low|medium|high|xhigh|max|auto)?[█░]{1,32}\d+(?:\.\d+)?[km]?\/\d+(?:\.\d+)?[km]?\|(?:completed|running|failed)(?:\d+h(?:\d+m)?|\d+m(?:\d+s)?|\d+s)$/
+
+// A helper can show one hanging description. Keep the line boundary:
+// joining free text to the next row could swallow a new prompt or shortcut.
+function helperDescription(line: string): boolean {
+  const text = line.trimEnd()
+  return /^ {4,}[a-z][\w./-]*(?: +[\w][\w./-]*){1,24}$/i.test(text) &&
+    !/\b(?:press|enter|esc|escape|tab|ctrl|shift|space|arrows?|keys?|navigate|interrupt|exit|dismiss|back|save)\b/i.test(text) &&
+    !/\b(?:confirm|cancel|allow|approve|decline|deny|yes|no|select|choose|submit|accept|trust|proceed|continue|permission|answer|question|options?|waiting|input)\b/i.test(text)
+}
+
+function retryHelpers(rows: readonly string[]): boolean {
+  if (!rows.length) return false
+  for (let i = 0; i < rows.length;) {
+    const name = helperName.exec(rows[i])
+    if (!name) return false
+    const start = i++
+    while (i < rows.length && !helperName.test(rows[i])) i++
+    const block = rows.slice(start, i)
+    if (block.some(line => !line.trim())) return false
+    const meter = () => helperMeter.test(compact(block.join('').slice(name[0].length)))
+    if (meter()) continue
+    if (block.length < 2 || !helperDescription(block.pop()!) || !meter()) return false
+  }
+  return true
+}
+
+export function claudeRetryFooter(rows: readonly string[], wrapped?: (row: number) => boolean): boolean {
   if (!rows.some(row => row.includes('⚠'))) return false
+  // Xterm wraps even inside a word. Only a physical continuation can
+  // extend a description. Ink's explicit breaks remain separate rows.
+  const lines: string[] = []
+  rows.forEach((row, i) => {
+    if (i && wrapped?.(i)) lines[lines.length - 1] += row
+    else lines.push(row)
+  })
+  while (lines.length && !compact(lines.at(-1)!)) lines.pop()
+  const main = lines.findIndex(line => /^\s*●\s+main\s*$/.test(line))
+  const statusLines = main === -1 ? lines : lines.slice(0, main)
   // Swarmterm packs the branch on a single row. Verify its boundaries
   // before removing whitespace so a branch can never absorb a new control.
   // Only a verified segment gets the private marker, never a bare ⎇.
   if (rows.some(row => row.includes('\0'))) return false
-  const footer = rows.map(row => row.replace(/(^|\|)\s*⎇\s+[\w./-]+…?\s*(?=\||$)/g, '$1\0'))
-    .join('').replace(/[\s\u2800]/gu, '').toLowerCase()
+  const footer = compact(statusLines.map(row => row.replace(/(^|\|)\s*⎇\s+[\w./-]+…?\s*(?=\||$)/g, '$1\0')).join(''))
   const banner = retryBanner.exec(footer)
   if (!banner || !retryTime.test(banner[1])) return false
   // Reassemble wrapped rows first. Wide layouts use pipes, while narrow
   // layouts put the same status segments directly after one another.
   const status = footer.slice(banner[0].length)
+  if (main !== -1 && (!/·←[1-9]\d*agents?(?:·↓tomanage)?$/.test(status) ||
+      !retryHelpers(lines.slice(main + 1)))) return false
   if (!status) return true
   const boundary = /\|?(?=(?:5h|7d)(?:[█░]|--)|opus|sonnet|haiku|fable|cache(?=[\d(])|agents(?=\d|loading)|mcp|(?:in|out|tools)[█░]|■|\0|⏵⏵|⏸)/
   return status.split(boundary).every(part => retryStatus.some(pattern => pattern.test(part)))
@@ -172,6 +218,7 @@ export function promptBoxBody(content: string): string {
   const rules: number[] = []
   for (let i = lines.length - 1; i >= 0 && rules.length < 2; i--) {
     if (isHorizontalRule(lines[i])) rules.push(i)
+    else if (rules.length === 1 && shortClaudeTitle(lines, i, lines[rules[0]].trim())) rules.push(i)
   }
   if (rules.length < 2) return ''
   const [bottom, top] = rules

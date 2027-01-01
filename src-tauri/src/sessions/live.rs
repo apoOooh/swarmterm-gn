@@ -21,6 +21,7 @@ const MAX_RECORD: u64 = 64 * 1024;
 fn agents(
     procs: &[ProcInfo],
     root: u32,
+    provider: &str,
     started: &impl Fn(u32) -> Option<u64>,
     cmdline: &impl Fn(u32) -> Option<String>,
 ) -> Vec<(u32, u64)> {
@@ -36,7 +37,7 @@ fn agents(
             continue;
         };
         let cmd = is_script_host(&p.exe).then(|| cmdline(p.pid)).flatten();
-        if process_is_agent(&p.exe, cmd.as_deref(), AGENT) {
+        if process_is_agent(&p.exe, cmd.as_deref(), provider) {
             found.push((p.pid, born));
             continue;
         }
@@ -103,10 +104,11 @@ fn service(name: &str, cmd: &str) -> bool {
 pub fn background_commands(
     procs: &[ProcInfo],
     root: u32,
+    provider: &str,
     started: impl Fn(u32) -> Option<u64>,
     cmdline: impl Fn(u32) -> Option<String>,
 ) -> Option<Vec<(u32, u64)>> {
-    let [(agent, birth)] = agents(procs, root, &started, &cmdline)[..] else {
+    let [(agent, birth)] = agents(procs, root, provider, &started, &cmdline)[..] else {
         return None;
     };
     let mut children = std::collections::HashMap::<u32, Vec<&ProcInfo>>::new();
@@ -147,6 +149,7 @@ pub fn background_commands(
                 name,
                 "bash" | "sh" | "zsh" | "cmd" | "powershell" | "pwsh" | "wsl"
             ) || process_is_agent(name, Some(&cmd), AGENT)
+                || process_is_agent(name, Some(&cmd), "codex")
             {
                 work.push((p.pid, child));
                 // The lifetime of the outer shell covers a build tree. Do
@@ -185,7 +188,7 @@ pub fn session(
     started: impl Fn(u32) -> Option<u64>,
     cmdline: impl Fn(u32) -> Option<String>,
 ) -> Option<String> {
-    match agents(procs, root, &started, &cmdline)[..] {
+    match agents(procs, root, AGENT, &started, &cmdline)[..] {
         [(pid, born)] => record(base, pid, born),
         _ => None,
     }
@@ -217,6 +220,16 @@ mod tests {
     }
 
     #[test]
+    fn desktop_move_detects_work_under_a_direct_codex_launch() {
+        let rows = [p(10, 1, "codex.exe"), p(12, 10, "pwsh.exe")];
+        let check = |provider: &str| {
+            background_commands(&rows, 10, provider, |pid| Some(u64::from(pid)), |_| None)
+        };
+        assert_eq!(check("codex"), Some(vec![(12, 12)]));
+        assert_eq!(check(AGENT), None);
+    }
+
+    #[test]
     fn background_commands_belong_to_one_live_claude_process() {
         let mut pane = vec![
             p(10, 1, "pwsh.exe"),
@@ -238,6 +251,7 @@ mod tests {
             background_commands(
                 rows,
                 10,
+                AGENT,
                 |pid| Some(u64::from(pid)),
                 |pid| match pid {
                     21 => Some("swarmterm --mcp-stdio".into()),

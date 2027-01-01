@@ -767,6 +767,9 @@ pub struct SessionMetadata {
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentSessionEvent {
+    /// Main session prompt, distinct from a helper's PostToolUse signal.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub prompt: bool,
     pub terminal_id: String,
     pub spawn_id: String,
     pub agent_id: String,
@@ -1295,6 +1298,7 @@ mod tests {
             Some("11111111-2222-4333-8444-555555555555")
         );
         let json = serde_json::to_string(&AgentSessionEvent {
+            prompt: false,
             spawn_id: "s".into(),
             terminal_id: "t".into(),
             agent_id: "codex".into(),

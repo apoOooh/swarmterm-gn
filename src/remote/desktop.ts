@@ -111,6 +111,9 @@ const settled = new Map<string, PushKind>()
 let noticesRevision = 0
 let epoch = 0
 let peer = 0
+// An accepted fixed pick belongs to the pairing on this PC. Transient
+// socket and peer changes preserve it, explicit access changes revoke it.
+let accessRevision = 0
 let approve: (() => void) | undefined
 const state = create(() => ({
   taskAccess: undefined as TaskAccess | undefined,
@@ -293,6 +296,7 @@ export function resume() {
   connect()
 }
 function restartConnection(reason: string, details: Parameters<typeof remoteLog>[1] = {}, pause = 0) {
+  if (reason === 'user') accessRevision++
   if (socket) remoteLog('restart', { reason, buffered: socket.bufferedAmount, hidden: hidden(), ...details })
   epoch++
   resetPeer()
@@ -453,6 +457,7 @@ function noticeReply(q: Request): Response {
 function connect() {
   if (!device || state.getState().paused) return
   const d = device
+  const access = accessRevision
   const version = ++epoch
   const ws = new WebSocket('wss://swarmterm.rudelbruder.de/ws/desktop')
   let handshake: typeof pairing
@@ -530,7 +535,7 @@ function connect() {
     pending = 0
   const lanes = createLanes()
   const active = (session: number) =>
-    version === epoch && session === peer && socket === ws && ws.readyState === 1 && !over
+    version === epoch && access === accessRevision && session === peer && socket === ws && ws.readyState === 1 && !over
   const restart = (reason: string) => restartConnection(reason, lanes.active())
   let sending: Promise<unknown> = Promise.resolve()
   // Wait for a slow uplink. Only a socket that takes nothing for 20 seconds,
@@ -741,8 +746,12 @@ function connect() {
     const lane = q.op === 'tasks.control' && ['list','summary','detail','command','tail','status','history'].includes(q.taskControl?.kind ?? '') ? 'tasks.get' : q.op
     const view = subscription
     const question = q.op === 'question.open' || q.op === 'question.submit'
-    lanes.run(lane, permitted => execute(q, () => permitted() && active(session) && (!question || view === subscription)),
-      (outcome, timing) => void reply(session, answer(q, outcome, timing)))
+    lanes.run(lane, permitted => {
+      const live = () => permitted() && active(session) && (!question || view === subscription)
+      if (q.op !== 'account.switch') return execute(q, live)
+      return execute(q, live, undefined, undefined, () =>
+        permitted() && access === accessRevision && device === d && !!d.secret && !state.getState().paused)
+    }, (outcome, timing) => void reply(session, answer(q, outcome, timing)))
   }
   function answer(q: Request, outcome: Outcome<Response>, { waited, ran }: Timing): Response {
     if (waited + ran >= slowRequest || 'refused' in outcome) remoteLog('slow_request', {
@@ -770,6 +779,8 @@ function connect() {
       if (msg.kind === 'ping') {
         ws.send('{"kind":"pong"}')
       } else if (msg.kind === 'revoked') {
+        // Revoke immediately, even while checking for pre-login access.
+        accessRevision++
         if (state.getState().checkingRegistration) return registrationFailed()
         void refused(version)
         return

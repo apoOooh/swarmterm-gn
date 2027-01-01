@@ -8,7 +8,7 @@ import type { PoolRotation } from './pool-rotation'
  */
 export type PoolLogEvent = 'queued' | 'held' | 'switched' | 'dropped' | 'failed' | 'bound-reached' |
   /** Post-switch copy dialog outcome, never the displayed recipient. */
-  'ownership' |
+  'ownership' | 'recovery' |
   /** The wrap-up notice: armed, handed to the agent (`via`), or never out. */
   'notice-armed' | 'notice-sent' | 'notice-undelivered' |
   /** Moved, but the pane is in another conversation: no continue prompt. */

@@ -30,28 +30,43 @@ export interface TransferDialog extends OwnershipDialog {
   /** Compared in memory only. Never log the account or organization. */
   target: string
   /** A resize can change wrapping, never the menu variant. */
-  variant?: 'organization' | 'compact'
+  variant?: 'organization' | 'compact' | 'account-warning'
 }
 
 // readScreenText supplies rendered xterm rows. A footer is live only at the
 // bottom of that screen, even if the TUI had to wrap the hints.
 function dialogRows(screen: string, footer: string): string[] | null {
-  const rows = screen.split('\n').map(r => r.trim()).filter(Boolean)
+  const rows = screen.trimEnd().split(/\r?\n/).map(r => r.trimStart()).filter(Boolean)
   let tail = rows.pop() ?? ''
-  while (tail.length < footer.length && rows.length) tail = rows.pop() + ' ' + tail
-  return tail === footer ? rows : null
+  while (!matchesWrapped(tail, footer)) {
+    if (tail.length >= 2 * footer.length || !rows.length) return null
+    tail = joinRows([rows.pop()!, tail])
+  }
+  return rows
+}
+
+// A literal space before a row break already supplies the separator.
+// In particular "foo ⏎bar" must never turn into "foobar" in a login.
+function joinRows(rows: string[]): string {
+  return rows.join('\n').replace(/ \n/g, ' ')
 }
 
 // A row break can stand for a space or split a word. When the expected
 // wording is known we can check either without ignoring literal spaces.
-function matchesWrapped(text: string, expected: string): boolean {
-  let i = 0
-  for (let j = 0; j < text.length; j++) {
-    if (text[j] === '\n') {
-      if (expected[i] === ' ') i++
-    } else if (text[j] !== expected[i++]) return false
+function wrappedBoundary(text: string, expected: string, fromEnd = false): number {
+  let used = 0
+  for (let i = 0; i < expected.length;) {
+    const actual = text[fromEnd ? text.length - 1 - used : used]
+    const wanted = expected[fromEnd ? expected.length - 1 - i : i]
+    if (actual === wanted || (actual === '\n' && wanted === ' ')) i++
+    else if (actual !== '\n') return -1
+    used++
   }
-  return i === expected.length
+  return fromEnd ? text.length - used : used
+}
+
+function matchesWrapped(text: string, expected: string): boolean {
+  return wrappedBoundary(text, expected) === text.length
 }
 
 // Claude wraps each label independently. Only the email can be joined
@@ -64,7 +79,7 @@ function unwrapTarget(text: string): string {
   const email = text.slice(0, org).replaceAll('\n', '')
   // A personal organization's name can repeat the long email. Only
   // reconstruct that word when it equals the login character for character.
-  const possessive = text.slice(org + 2).match(/^(.+?)(['’])\n?s[ \n](.*)$/s)
+  const possessive = text.slice(org + 2).match(/^(.+?)\n?(['’])\n?s[ \n](.*)$/s)
   if (possessive && matchesWrapped(possessive[1], email)) {
     return `${email} (${email}${possessive[2]}s ${possessive[3].replaceAll('\n', ' ')}`
   }
@@ -82,13 +97,14 @@ function joinedTarget(text: string): string | undefined {
   return text.slice(0, org).replaceAll('\n', '') + ' (' + name.replaceAll('\n', '')
 }
 
-// Check the fixed wording with soft wraps treated as spaces. Keep the
-// original breaks in the destination so unwrapTarget can check the email.
+// Match inward from both ends so a hard wrap in the fixed wording cannot
+// shift the boundaries of the recipient. Keep any literal spaces intact.
 function labelValue(rows: string[], prefix: string, suffix = ''): string | null {
-  const text = rows.join('\n')
-  const label = text.replaceAll('\n', ' ')
-  if (!label.startsWith(prefix) || !label.endsWith(suffix)) return null
-  return text.slice(prefix.length, text.length - suffix.length)
+  const text = joinRows(rows).trimEnd()
+  const start = wrappedBoundary(text, prefix)
+  const end = wrappedBoundary(text, suffix, true)
+  if (start < 0 || end <= start) return null
+  return text.slice(start, end).replace(/^\n|\n$/g, '')
 }
 
 export function readOwnershipDialog(screen: string, expected?: string, hardWrap = false): TransferDialog | null {
@@ -98,19 +114,20 @@ export function readOwnershipDialog(screen: string, expected?: string, hardWrap 
   if (start === -1) return null
   const details = rows.findIndex((r, i) => i > start && /^(Started as|Logged in as)( |$)/.test(r))
   if (details === -1) return null
-  const title = rows.slice(start, details).join(' ')
-  if (title !== OWNERSHIP_TITLE && title !== ORGANIZATION_TITLE) return null
+  const title = joinRows(rows.slice(start, details)).trimEnd()
+  const organization = matchesWrapped(title, ORGANIZATION_TITLE)
+  if (!organization && !matchesWrapped(title, OWNERSHIP_TITLE)) return null
   const logged = rows.findIndex((r, i) => i >= details && /^Logged in as( |$)/.test(r))
-  const exit = rows.findIndex((r, i) => i > logged && r.replace(SELECTED, '') === 'Exit Claude Code')
+  const exit = rows.findIndex((r, i) => i > logged && r.replace(SELECTED, '').trimEnd() === 'Exit Claude Code')
   if (logged === -1 || exit === -1 || rows.slice(details, exit).some(r => SELECTED.test(r))) return null
-  const login = rows.slice(logged, exit).join('\n').slice('Logged in as'.length).trim()
+  const login = joinRows(rows.slice(logged, exit)).slice('Logged in as'.length).trim()
   if (!login) return null
 
   const menu = rows.slice(exit)
   const selected = menu.findIndex(r => SELECTED.test(r))
   if (selected === -1 || menu.filter(r => SELECTED.test(r)).length !== 1) return null
   menu[selected] = menu[selected].replace(SELECTED, '')
-  if (menu[1] !== 'Change login') return null
+  if (menu[1]?.trimEnd() !== 'Change login') return null
   const permanent = menu.findIndex(r => r.startsWith('Continue,'))
   const copy = labelValue(menu.slice(TARGET, permanent < 0 ? undefined : permanent), 'Copy to ', ' and continue')
   if (!copy) return null
@@ -120,20 +137,21 @@ export function readOwnershipDialog(screen: string, expected?: string, hardWrap 
   const candidates = hardWrap ? [joined] : [expected, unwrapTarget(login), unwrapTarget(copy), joined]
   const target = candidates.find(t => t && matchesWrapped(login, t) && matchesWrapped(copy, t))
   if (!target) return null
-  if (title === ORGANIZATION_TITLE) {
+  const sourceLabel = joinRows(rows.slice(details, logged)).trimEnd().match(/^Started as[ \n]+(.+)$/s)?.[1]
+  if (organization) {
     // Claude Code 2.1.358 shows both sides of the permanent approval.
     // Require the same login throughout, even though we never choose it.
-    const source = rows.slice(details, logged).join('\n').match(/^Started as\s+(.+)$/s)?.[1].replaceAll('\n', '')
+    const source = sourceLabel?.replaceAll('\n', '')
     if (!source || !/^\S+@\S+$/.test(source) || !target.startsWith(source + ' (') || permanent <= TARGET) return null
     const move = labelValue(menu.slice(permanent), "Continue, and don't ask again for ")?.match(/^(.+?)[ \n]→[ \n](.+)$/s)
     if (!move || move[1].replaceAll('\n', '') !== source || !matchesWrapped(move[2], target)) return null
   } else {
     if (permanent !== -1) return null
-    if (details !== logged && !/^Started as +another account$/.test(rows.slice(details, logged).join(' '))) return null
+    if (details !== logged && !matchesWrapped(sourceLabel ?? '', 'another account')) return null
   }
   if (selected > TARGET && selected !== permanent) return null
   const dialog: TransferDialog = { selected: selected === permanent ? 3 : selected, target }
-  if (title === ORGANIZATION_TITLE) dialog.variant = 'organization'
+  if (organization) dialog.variant = 'organization'
   else if (details === logged) dialog.variant = 'compact'
   return dialog
 }
@@ -163,23 +181,38 @@ export function ownershipKey(d: OwnershipDialog): string | null {
  */
 const CONSENT_OPTIONS = [/^Continue$/, /^Go Back$/] as const
 
-const SHARE_WARNING = "Continuing this conversation in a new account shares its history, including the files that Claude read, with that account. Its organization's admins may be able to read it."
+const SHARE_WARNING = 'Continuing this conversation in a new account shares its history, including the files that Claude read, with that account.'
+const ADMIN_WARNING = SHARE_WARNING + " Its organization's admins may be able to read it."
+const SHARE_TITLE = 'Copy this session to '
+const SHARE_FOOTER = 'enter to confirm · esc to cancel'
+
+/** A completed but unfamiliar warning must not be mistaken for an absent one. */
+export function hasSharePrompt(screen: string): boolean {
+  const rows = dialogRows(screen, SHARE_FOOTER)
+  return !!rows?.some(row => /^Copy this( |$)/.test(row))
+}
 
 export function readShareConsent(screen: string, expected?: string): TransferDialog | null {
-  const rows = dialogRows(screen, 'enter to confirm · esc to cancel')
+  const rows = dialogRows(screen, SHARE_FOOTER)
   if (!rows) return null
   let title = -1
   for (let i = rows.length - 1; i >= 0 && title === -1; i--) if (/^Copy this( |$)/.test(rows[i])) title = i
   if (title === -1) return null
   const frame = rows.slice(title)
   if (frame.length < 3) return null
-  const options = frame.splice(-2).map((r) => ({ selected: SELECTED.test(r), text: r.replace(SELECTED, '') }))
+  const options = frame.splice(-2).map((r) => ({ selected: SELECTED.test(r), text: r.replace(SELECTED, '').trimEnd() }))
   if (!options.every((o, n) => CONSENT_OPTIONS[n].test(o.text))) return null
   if (options.filter((o) => o.selected).length !== 1) return null
-  const label = labelValue(frame, 'Copy this session to ', `? ${SHARE_WARNING}`)
+  const full = labelValue(frame, SHARE_TITLE, `? ${ADMIN_WARNING}`)
+  const label = full ?? labelValue(frame, SHARE_TITLE, `? ${SHARE_WARNING}`)
   if (!label) return null
   const target = expected && matchesWrapped(label, expected) ? expected : unwrapTarget(label)
-  return { selected: options.findIndex((o) => o.selected), target }
+  const selected = options.findIndex(o => o.selected)
+  if (full) return { selected, target }
+  // Claude 2.1.358 also shows an account-only warning for a bare login.
+  // Every key still requires the native login plus both pinned UUIDs.
+  if (!/^[^\s()@]+@[^\s()@]+$/.test(target)) return null
+  return { selected, target, variant: 'account-warning' }
 }
 
 export const KEY_UP = '\x1b[A'

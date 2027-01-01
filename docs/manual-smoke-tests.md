@@ -9,6 +9,12 @@ when an installed Swarmterm is running — otherwise it swallows the launch).
 
 A longer scripted War Room scenario lives in [`war-room-demo.md`](war-room-demo.md).
 
+For account recovery use synthetic fixtures only. Replay the fixed account
+cases in `pool-runtime.test.ts` with the retry and ownership fixtures.
+Check the count of writes for both prompt timings, including the missing
+copy case. Check that the phone shows background work before offering a
+manual restart and that a changed login prevents continuation.
+
 GN's automated browser tests are headless and mock native IPC. The following
 platform checks require an intentional desktop launch and disposable test files.
 Do not mark them passed from the in-memory fixture alone.

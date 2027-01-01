@@ -62,7 +62,7 @@ export function verifyResumeTransfer(
 }
 
 /** `fresh`: Claude started a new conversation (start, `/clear`): no turn yet. */
-export interface AgentSessionEvent { terminalId: string; spawnId: string; agentId: string; sessionId: string; atMs: number; fresh?: boolean }
+export interface AgentSessionEvent { terminalId: string; spawnId: string; agentId: string; sessionId: string; atMs: number; fresh?: boolean; prompt?: boolean }
 export const onAgentSession = (handler: (e: AgentSessionEvent) => void): Promise<UnlistenFn> =>
   listen<AgentSessionEvent>('agent:session', event => handler(event.payload))
 /** The conversation the Claude Code in this pane has open, by its own live

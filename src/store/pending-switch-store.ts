@@ -12,6 +12,8 @@ import type { PendingSwitch, SwitchHold } from '@/lib/account-switch'
  * on the pane until the next pick or a dismiss.
  */
 export interface PendingSwitchStore {
+  recovery: Record<string, 'restarting' | 'copying' | 'resuming' | 'attention'>
+  setRecovery: (id: string, phase?: PendingSwitchStore['recovery'][string]) => void
   byId: Record<string, PendingSwitch>
   hold: Record<string, SwitchHold | null>
   error: Record<string, string>
@@ -36,6 +38,10 @@ const without = <T>(map: Record<string, T>, key: string): Record<string, T> => {
 }
 
 export const usePendingSwitchStore = create<PendingSwitchStore>((set, get) => ({
+  recovery: {},
+  setRecovery: (id, phase) => set(s => ({
+    recovery: phase ? { ...s.recovery, [id]: phase } : without(s.recovery, id)
+  })),
   byId: {},
   hold: {},
   error: {},
@@ -44,6 +50,7 @@ export const usePendingSwitchStore = create<PendingSwitchStore>((set, get) => ({
   queue: (p, hold) =>
     set((s) => ({
       byId: { ...s.byId, [p.terminalId]: p },
+      recovery: without(s.recovery, p.terminalId),
       hold: { ...s.hold, [p.terminalId]: hold },
       error: without(s.error, p.terminalId),
       respawnEnv: without(s.respawnEnv, p.terminalId)

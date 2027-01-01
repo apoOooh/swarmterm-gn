@@ -2,7 +2,7 @@ import { questionView } from './codex-side-question'
 import { remoteChoice, type ChoiceQuestion } from '@/lib/choice-freetext'
 import { matchesPastedRows } from '@/lib/prompt-draft'
 import { BLOCKED_FIELD_MS } from '@/lib/agent-state/hook-signal'
-import { claudeInlineDialog, claudeRetryFooter, DECISION, MORE_ABOVE, MORE_BELOW, SHORT_CLAUDE_TITLE } from '@/lib/agent-state/regions'
+import { claudeInlineDialog, claudeRetryFooter, DECISION, MORE_ABOVE, MORE_BELOW, shortClaudeTitle } from '@/lib/agent-state/regions'
 
 /** Read the live buffer, independent of where the desktop user scrolled.
  * Only candidate prompt rows need the more expensive DIM-cell scan. */
@@ -13,6 +13,8 @@ export interface RemoteScreen {
   plain: (row: number) => string
   /** Occupied terminal columns, including double-width glyphs. */
   rowWidth?: (row: number) => number
+  /** Xterm continued the previous row at the right edge. */
+  wrapped?: (row: number) => boolean
   /** The row with every cell in a non-default colour blanked. Typed text
    * uses the default colour, Claude's argument hints do not. */
   typed?: (row: number) => string
@@ -36,6 +38,8 @@ export interface RemoteInput {
   question?: string
   /** A live form can appear before the next detector tick. Local veto only. */
   menu?: boolean
+  /** Claude's verified automatic retry on an empty field. Local only. */
+  retry?: true
   /** The agent's own message field, when the screen proves that it is there.
    * Independent of the detector: without it something else has the pane. */
   composer?: Composer
@@ -56,7 +60,7 @@ export interface Composer {
  * the field on screen proves nothing: an Enter would answer the dialog. */
 export function beforeDialog(live: RemoteInput, requestedAt: number | undefined, now: number): RemoteInput {
   if ((!live.composer && !live.list) || requestedAt === undefined || now - requestedAt >= BLOCKED_FIELD_MS) return live
-  return { ...live, input: 'wait', composer: undefined, list: undefined, queue: undefined }
+  return { ...live, input: 'wait', composer: undefined, list: undefined, queue: undefined, retry: undefined }
 }
 
 /** Something other than the message field has the pane.
@@ -386,9 +390,7 @@ function claudeFrame({ rows, cursor, rowWidth }: {
     if (!RULE.test(row) && !MORE_BELOW.test(row)) continue
     let top = bottom - 1
     while (top >= 0 && !TOP_RULE.test(rows[top].trim())) {
-      const title = rows[top].trimEnd()
-      if (RULE.test(row) && SHORT_CLAUDE_TITLE.test(title) && /^❯(?:\s|$)/.test(rows[top + 1]) &&
-          (rowWidth?.(top) ?? title.length) === row.length) break
+      if (shortClaudeTitle(rows, top, row, rowWidth)) break
       top--
     }
     if (top < 0) return
@@ -400,8 +402,11 @@ function claudeFrame({ rows, cursor, rowWidth }: {
   }
 }
 
-function retryComposer(rows: string[], frame: Field) {
-  return !frame.cut && !frame.hiddenBelow && claudeRetryFooter(frame.footer) &&
+function retryComposer({ rows, wrapped }: Pick<RemoteScreen, 'rows' | 'wrapped'>, frame: Field) {
+  // Field.footer has already lost indentation and blank lines.
+  const first = frame.end + 2
+  return !frame.cut && !frame.hiddenBelow && frame.footer.some(row => row.includes('⚠')) &&
+    claudeRetryFooter(rows.slice(first), wrapped && (i => wrapped(first + i))) &&
     (frame.scrolled || (!highlightedMenu(rows, frame.start, false) &&
       rows.slice(frame.start + 1, frame.end + 1).every(hangs)))
 }
@@ -437,10 +442,10 @@ function argumentList(footer: readonly string[], pasted?: string) {
   return false
 }
 
-function claudeField(screen: RemoteScreen, pasted?: string) {
+function claudeField(screen: RemoteScreen, own: Composer, queued: boolean, pasted?: string) {
   const found = claudeFrame(screen)
   // Rows out of view cannot be compared.
-  if (!found || found.scrolled || found.hiddenBelow || !composer('claude-code', screen, pasted)) return
+  if (!found || found.scrolled || found.hiddenBelow) return
   const { start, end, footer } = found
   if (SHELL.test(screen.rows[start])) return
   // Ink paints these usage hints as regular non-dim cells. Verify the
@@ -457,6 +462,7 @@ function claudeField(screen: RemoteScreen, pasted?: string) {
   // Pin the mode across readback so Enter cannot follow a mode change.
   const mode = claudeMode(footer)
   return { input: 'message' as const, context: ('❯ ' + mode).trim(),
+    ...(own.empty && !queued && pasted === undefined && retryComposer(screen, found) ? { retry: true as const } : {}),
     ...(!mode && suggestions ? { modeCovered: true as const } : {}) }
 }
 
@@ -527,10 +533,16 @@ function findField(agent: string, screen: RemoteScreen, pasted?: string): Compos
     }
     // Hints and custom status lines are fine. Keys of a form, numbered
     // choices or a highlighted row below the field could take the Enter.
-    if (frame && !screen.choice?.length && retryComposer(rows, frame)) return read(frame)
-    if (frame && !CONTROLS.test(squash(frame.footer.join(''))) &&
-        !frame.footer.some(row => NUMBERED.test(row) || /^(?:[❯›]|▔{3})/.test(row))) return read(frame)
-    if (frame || rows.some(row => /^▔{3}/.test(row.trim()))) return
+    if (frame && !screen.choice?.length && retryComposer(screen, frame)) return read(frame)
+    if (frame) {
+      // An altered timer can also lose its Esc hint. Never treat it as
+      // an ordinary custom status line after the strict check failed.
+      const footer = squash(frame.footer.join(''))
+      if (CONTROLS.test(footer) || footer.includes('continuingautomaticallyat') ||
+          frame.footer.some(row => NUMBERED.test(row) || /^(?:[❯›]|▔{3})/.test(row))) return
+      return read(frame)
+    }
+    if (rows.some(row => /^▔{3}/.test(row.trim()))) return
   } else if (agent !== 'codex') return
   else if (codexAnswerPrompt(rows, screen.plain)) return
   // A layout known in every detail needs no weaker proof.
@@ -653,7 +665,7 @@ export function remoteInput(agent: string, screen: RemoteScreen, pasted?: string
     if (dialog) return { input: 'answer', cols, ...dialog }
   } else if (!takingInput || agent === 'codex') {
     const field = agent === 'codex' ? codexField(screen, pasted)
-      : agent === 'claude-code' ? claudeField(screen, pasted) : undefined
+      : agent === 'claude-code' && own ? claudeField(screen, own, !!queue, pasted) : undefined
     if (field && (!takingInput || field.input === 'answer'))
       return { ...field, cols, steps: 0, ...(field.input === 'message' ? { composer: own, queue } : {}) }
   }
@@ -735,7 +747,7 @@ export function heldScreen(agent: string, screen: RemoteScreen, requested = fals
 
 /** Recognise an open CLI menu. The caller also has to prove from the pane's
  * state that the menu cannot belong to a running turn. */
-export function remoteMenu(agent: string, screen: Pick<RemoteScreen, 'rows' | 'choice' | 'rowWidth'>): RemoteMenu | undefined {
+export function remoteMenu(agent: string, screen: Pick<RemoteScreen, 'rows' | 'choice' | 'rowWidth' | 'wrapped'>): RemoteMenu | undefined {
   const { choice } = screen
   const all = screen.rows
   if ((agent !== 'claude-code' && agent !== 'codex') || choice?.length || reviewing(agent, all) || isViewer(agent, all)) return
@@ -747,7 +759,7 @@ export function remoteMenu(agent: string, screen: Pick<RemoteScreen, 'rows' | 'c
     const loginTail = squash(all.slice(all.map(row => RULE.test(row.trim())).lastIndexOf(true) + 1).join(''))
     if (loginTail.includes('pastecodehereifprompted>') && loginTail.endsWith('esctocancel')) return
     const frame = claudeFrame({ rows: all, cursor: -1, rowWidth: screen.rowWidth })
-    if (frame && retryComposer(all, frame)) return
+    if (frame && retryComposer(screen, frame)) return
   }
   const selected = all.map(row => /^\s*[›»❯>]/.test(row)).lastIndexOf(true)
   const above = (test: (row: string) => boolean, from: number) => {

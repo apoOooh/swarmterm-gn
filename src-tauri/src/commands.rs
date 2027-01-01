@@ -820,6 +820,20 @@ fn live_claude_pane(
     .then(|| (pid, t.profile_dir.clone()))
 }
 
+// The job check also covers Codex before a desktop handoff. Keep the
+// separate Claude-only live session proof restricted to Claude.
+fn work_root(app: &AppHandle, id: &str, spawn: &str) -> Option<(u32, String)> {
+    let state = app.state::<AppState>();
+    let terminals = state.terminals.lock().ok()?;
+    let t = terminals.get(id)?;
+    let pid = t.pid?;
+    let agent = t.agent_id.as_deref()?;
+    (t.spawn_id == spawn
+        && matches!(agent, "claude-code" | "codex")
+        && t.agent_root.matches(pid, spawn, t.is_hosted()))
+    .then(|| (pid, agent.to_owned()))
+}
+
 /// Empty when clear, opaque revision when busy, None on an uncertain
 /// snapshot. No lock is held during the process tree walk.
 #[tauri::command]
@@ -832,7 +846,7 @@ pub async fn terminal_background_work(
     files_main_only(&webview)?;
     tauri::async_runtime::spawn_blocking(move || {
         use std::hash::{DefaultHasher, Hash, Hasher};
-        let before = live_claude_pane(&app, &id, &spawn_id)?;
+        let before = work_root(&app, &id, &spawn_id)?;
         #[cfg(windows)]
         let started = crate::task_origins::creation;
         #[cfg(not(windows))]
@@ -840,6 +854,7 @@ pub async fn terminal_background_work(
         let commands = crate::sessions::live::background_commands(
             &crate::agent_process::snapshot()?,
             before.0,
+            &before.1,
             started,
             crate::agent_process::command_line,
         )?;
@@ -847,7 +862,7 @@ pub async fn terminal_background_work(
         let tasks = crate::task_api::active_for_pane(&id, &spawn_id)?;
         #[cfg(not(windows))]
         let tasks = Vec::<String>::new();
-        if live_claude_pane(&app, &id, &spawn_id)? != before {
+        if work_root(&app, &id, &spawn_id)? != before {
             return None;
         }
         if commands.is_empty() && tasks.is_empty() {

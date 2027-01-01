@@ -17,6 +17,8 @@ export interface LeafNode {
   type: 'leaf'
   id: string
   terminalId: string
+  /** One-shot desktop restart, even if the resume command stays identical. */
+  desktopMoveFrom?: string
   /** Stable attachment owner across saved workspace restoration and PTY replacement. */
   uploadOwner?: string
   /** Plain-shell file runner; derived from a root-scoped explorer file. */
@@ -118,6 +120,7 @@ export function updateLeaf(
       | 'icon'
       | 'color'
       | 'headerTint'
+      | 'desktopMoveFrom'
     >
   >
 ): LayoutNode {

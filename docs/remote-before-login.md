@@ -175,7 +175,17 @@ restart the pane. Until then:
   not reload tools: restart its pane to get them. The instructions for
   sharing generated images come with these tools.
 
-Panes you open yourself run in your own session as usual.
+**Move to desktop.** After sign-in, a pane that started in the worker
+shows a notice on the PC and in the phone's session controls. Choose
+**Move to desktop** there to restart the CLI in your Windows desktop
+and resume the same saved conversation with its account and launch mode.
+Save any in-memory work first. Undetected background processes can stop.
+The original process keeps running until you confirm the move. A pane
+must be idle with an empty message field, no detected background work
+and a verified session. If a check fails, clear the hold and try again.
+Moving a pane does not sign you in to Windows or require your PIN.
+
+Panes you open yourself after sign-in run in your own session as usual.
 
 Sessions the phone started appear as saved workspaces. They keep running and
 are attached when you open the workspace.

@@ -55,6 +55,8 @@ export interface PendingSwitch {
   /** Opaque set of live jobs displayed at the last hold. Consent is valid
    *  for just that set, on the same queued move and for one attempt. */
   backgroundRevision?: string
+  /** Keep checking work after a cutoff expires or another hold intervenes. */
+  backgroundRequired?: boolean
   backgroundApproval?: () => boolean
   source: SwitchSource
   /** A provisional pool join must be abandoned on leave, cancellation or failure. */
@@ -101,6 +103,8 @@ export interface SwitchSnapshot {
   mounted: boolean
   /** Affirmative live evidence when considering a stale detector state. */
   liveComposer?: boolean
+  /** Empty message field with a verified Claude scheduled retry. */
+  retry?: boolean
   /** An active question or menu always wins over a stale idle signal. */
   dialog?: boolean
 }
@@ -209,7 +213,7 @@ export interface PaneFacts {
  *  the user cancelled the queued switch (only reported to the pool observer;
  *  the runner never returns it). */
 export type SourceDrop = 'source-reset' | 'outdated'
-export type DropReason = 'closed' | 'agent-changed' | 'session-changed' | 'restarted' | 'done' | 'account-changed' | 'target-unavailable' | SourceDrop | 'cancelled'
+export type DropReason = 'closed' | 'agent-changed' | 'session-changed' | 'restarted' | 'done' | 'account-changed' | 'target-unavailable' | 'remote-authorization-lost' | SourceDrop | 'cancelled'
 
 /** Why a queued switch no longer applies to its pane, or null while it does. */
 export function invalidates(p: PendingSwitch, pane: PaneFacts | undefined): DropReason | null {
