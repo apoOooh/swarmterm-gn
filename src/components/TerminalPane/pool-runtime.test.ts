@@ -587,6 +587,7 @@ describe('pool switch runtime', () => {
     expect(events()).toEqual(['queued', 'switched'])
     session()
     expect(titles()).toEqual([expect.stringMatching(/moved from .* to b/)])
+    expect(io.notify.mock.calls[0][0].detail).toContain('5-hour usage 100%')
     agent('idle', NOW + 100)
     await flush()
     expect(io.deliver).toHaveBeenCalledOnce()

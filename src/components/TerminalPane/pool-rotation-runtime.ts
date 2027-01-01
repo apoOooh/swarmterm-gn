@@ -10,6 +10,7 @@ import { playChime } from '@/lib/notification-sound'
 import { continuePromptFor, verifiedContinuePrompt } from '@/lib/pool-continue'
 import { rotationAlerts, rotationEntry, rotationTitle, type RotationEvent } from '@/lib/pool-notify'
 import { rotationLog } from '@/lib/pool-log'
+import { poolReasonText } from '@/lib/pool-reason'
 import { isSkipped, type MemberId, type PoolRotation, type RotationReason } from '@/lib/pool-rotation'
 import { RESET_GRACE_MS } from '@/lib/pool-wait'
 import { crossedWindow, SOURCE_RESET_GUARD_MS, usageCycleKey } from '@/lib/pool-wrapup'
@@ -215,8 +216,9 @@ const nameOf = (member: MemberId | undefined): string => {
   return accountLabel(member ?? undefined, accounts, defaultAccountLabel('claude-code', defaultNames))
 }
 
-export function notifyPool(terminalId: string, e: RotationEvent): void {
-  const detail = useTerminalTitleStore.getState().titles[terminalId] ?? ''
+export function notifyPool(terminalId: string, e: RotationEvent, reason?: RotationReason): void {
+  const title = useTerminalTitleStore.getState().titles[terminalId]
+  const detail = [reason && poolReasonText(reason), title].filter(Boolean).join(' · ')
   useNotificationCenterStore.getState().add(rotationEntry(terminalId, detail, e, Date.now()))
   reportPoolAlert(terminalId, e)
   const prefs = useNotificationPrefStore.getState().prefs
@@ -458,7 +460,7 @@ function onSwitchOutcome(p: PendingSwitch, outcome: SwitchOutcome): void {
         // No conversation to resume, so nothing will report back.
         store.reset(p.terminalId, p.to ?? null)
         store.patch(p.terminalId, { lastSwitchedAt: now, leftAccounts: [...r.leftAccounts.filter((m) => m !== from), from] })
-        notifyPool(p.terminalId, { kind: 'switched', from: nameOf(from), to: nameOf(p.to ?? null) })
+        notifyPool(p.terminalId, { kind: 'switched', from: nameOf(from), to: nameOf(p.to ?? null) }, r.reason)
         return
       }
       store.setPhase(p.terminalId, 'switching', {
@@ -686,7 +688,7 @@ export function startPoolRotationRuntime(): () => void {
     if (!r || !sessionResumed(r, getTerminalGeneration(e.terminalId)) || e.agentId !== 'claude-code' ||
         e.sessionId !== r.sessionId || !stillResumed(e.terminalId, { ...r, spawnId: e.spawnId })) return
     usePoolRotationStore.getState().patch(e.terminalId, { resumedAt: Date.now(), spawnId: e.spawnId })
-    notifyPool(e.terminalId, { kind: 'switched', from: nameOf(r.fromAccount), to: nameOf(r.target) })
+    notifyPool(e.terminalId, { kind: 'switched', from: nameOf(r.fromAccount), to: nameOf(r.target) }, r.reason)
     tickPane(e.terminalId)
   })
   const timer = window.setInterval(() => {
