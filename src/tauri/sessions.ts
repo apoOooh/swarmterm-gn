@@ -38,9 +38,11 @@ export const transferAgentSession = (
   // Rust asks once after staging. A torn-down renderer, failed check or
   // missed reply must leave the destination unpublished.
   const ready = new Channel<string>()
-  ready.onmessage = ticket => {
+  ready.onmessage = async ticket => {
     let allowed = false
-    try { allowed = guard ? guard.canCommit() : true } catch { /* withdraw approval */ }
+    try {
+      allowed = !guard || ((!guard.checkBackground || await guard.checkBackground()) && guard.canCommit())
+    } catch { /* withdraw approval */ }
     void invoke('confirm_session_transfer', { ticket, allowed }).catch(() => { /* native timeout */ })
   }
   return invoke('transfer_agent_session', { ready, request: { agentId, sessionId, fromAccountId: fromAccountId ?? null,

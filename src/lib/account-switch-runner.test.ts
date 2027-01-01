@@ -42,6 +42,68 @@ function deps(over: Partial<SwitchDeps> = {}): SwitchDeps {
   }
 }
 
+describe('pool background work', () => {
+  const pool: PendingSwitch = { ...pending, source: 'pool', poolId: 'p', queuedAt: NOW - 2 * LIMITED_HOLD_MAX_MS }
+
+  it('protects provisional joins but leaves explicit fixed picks alone', async () => {
+    const d = deps({ background: vi.fn(async () => 'build') })
+    expect(await runSwitch({ ...pending, joinPoolId: 'p' }, d)).toEqual({ kind: 'held', hold: 'background', backgroundRevision: 'build' })
+    expect(d.transfer).not.toHaveBeenCalled()
+    expect(await runSwitch(pending, d)).toEqual({ kind: 'switched' })
+    expect(d.background).toHaveBeenCalledOnce()
+  })
+
+  it.each([false, true])('waits without a timeout, even when limited=%s', async limited => {
+    const d = deps({ background: async () => 'build', limited: () => limited })
+    expect(await runSwitch(pool, d)).toEqual({ kind: 'held', hold: 'background', backgroundRevision: 'build' })
+    expect(d.transfer).not.toHaveBeenCalled()
+    d.background = async () => ''
+    expect(await runSwitch(pool, d)).toEqual({ kind: 'switched' })
+  })
+
+  it('holds when process inspection fails and checks again immediately before respawn', async () => {
+    const d = deps({ background: vi.fn().mockRejectedValueOnce(Error()).mockResolvedValueOnce('').mockResolvedValue('new') })
+    expect(await runSwitch(pool, d)).toMatchObject({ kind: 'held', hold: 'background-unknown' })
+    expect(d.transfer).not.toHaveBeenCalled()
+    expect(await runSwitch(pool, d)).toMatchObject({ kind: 'held', hold: 'background' })
+    expect(d.apply).not.toHaveBeenCalled()
+  })
+
+  it('checks for new work before publishing the session', async () => {
+    const d = deps({
+      background: vi.fn().mockResolvedValueOnce('').mockResolvedValue('new'),
+      transfer: async (_agent, _session, _from, _to, _profiles, _cwd, guard) => {
+        expect(await guard?.checkBackground?.()).toBe(false)
+        throw new Error('transfer revoked')
+      }
+    })
+    expect(await runSwitch(pool, d)).toMatchObject({ kind: 'held', hold: 'background' })
+    expect(d.apply).not.toHaveBeenCalled()
+  })
+
+  it('accepts one manual override only for the confirmed work and never over a draft', async () => {
+    let active = true
+    const accepted = { ...pool, backgroundRevision: 'job', backgroundApproval: () => active }
+    const d = deps({ background: async () => 'job' })
+    expect(await runSwitch(accepted, d)).toEqual({ kind: 'switched' })
+    active = false
+    expect(await runSwitch(accepted, d)).toMatchObject({ kind: 'held', hold: 'background' })
+    active = true
+    d.background = async () => 'replacement'
+    expect(await runSwitch(accepted, d)).toMatchObject({ kind: 'held', hold: 'background' })
+    d.snapshot = () => ({ ...idle, draft: true })
+    expect(await runSwitch(accepted, d)).toEqual({ kind: 'held', hold: 'draft' })
+    expect(d.apply).toHaveBeenCalledTimes(1)
+  })
+
+  it('revalidates the pane after every inspection', async () => {
+    let current = true
+    const d = deps({ current: () => current, background: async () => { current = false; return '' } })
+    expect(await runSwitch(pool, d)).toEqual({ kind: 'stale' })
+    expect(d.transfer).not.toHaveBeenCalled()
+  })
+})
+
 describe('runSwitch', () => {
   it.each(['cancel', 'edit', 'removed'] as const)('revokes publication after staging on %s', async why => {
     let staged = false

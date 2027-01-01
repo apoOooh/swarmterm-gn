@@ -160,7 +160,7 @@ export function useSessionConfirmation(rows: Workspace[], perform: (command: Com
         confirmation.ask({
           ...request, target: accountName, secondary: target,
           title: 'Switch account now?', action: 'Switch now',
-          detail: 'Restart this pane on the queued account. Running subagents may stop and unsent PC input may be lost. Stay connected until it switches.',
+          detail: 'Restart this pane on the queued account. Background commands and helpers may stop and unsent PC input may be lost. Stay connected until it switches.',
           accept: () => perform({ ...command, confirmed: true }),
         })
         break

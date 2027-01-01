@@ -20,9 +20,19 @@ import { fail, supported, switchProblems, switchReasons, type PaneAccountState, 
 
 export type AccountStamp = { key: string; pending?: PendingSwitch; token: string }
 
-// Only manual picks with one of these two specific holds can be
-// confirmed. Bind consent to this input revision and this set of agents,
-// and check both again after the asynchronous session transfer.
+// Manual picks can confirm a draft or subagents. A pool can confirm
+// only a specific set of background jobs in its original pane.
+function allowsHold(p: PendingSwitch, pane: LeafNode, hold: string) {
+  if (p.force || p.remote?.allowHold) return false
+  if (hold !== 'background') return p.source === 'user' && (hold === 'draft' || hold === 'subagents')
+  const pool = p.source === 'pool' ? p.poolId : p.joinPoolId
+  return !!p.backgroundRevision && !p.backgroundApproval &&
+    p.agentId === 'claude-code' && !!pool && pool === pane.poolId &&
+    !!p.spawnId && p.spawnId === getTerminalSpawnId(pane.terminalId)
+}
+
+// Bind consent to this input revision and this set of agents, and
+// check both again after the asynchronous session transfer.
 function forceBinding(tid: string, hold: string, state?: { state: string; sinceMs: number }) {
   const typing = useTerminalTypingStore.getState()
   const info = getTerminalDraftInfo(tid)
@@ -57,8 +67,7 @@ export function paneAccount(
   const reason = hold[tid]
   const session = pane.sessionId ?? pane.resumeSessionId
   const generation = getTerminalGeneration(tid)
-  const binding = pending?.source === 'user' && !pending.force && !pending.remote?.allowHold &&
-    (reason === 'draft' || reason === 'subagents') ? forceBinding(tid, reason, state) : undefined
+  const binding = pending && reason && allowsHold(pending, pane, reason) ? forceBinding(tid, reason, state) : undefined
   const key = JSON.stringify([current, poolId, generation, state?.state, state?.sinceMs, reason, pane.cwd, binding])
   if (entry.accountStamp?.key !== key || entry.accountStamp.pending !== pending)
     entry.accountStamp = { key, pending, token: random() }
@@ -173,7 +182,8 @@ export async function switchAccount(
   if (force) {
     const pending = usePendingSwitchStore.getState().byId[tid]
     const hold = view.pending?.hold
-    if (!pending || pending.source !== 'user' || pending.to !== to || (hold !== 'draft' && hold !== 'subagents')) fail()
+    if (!pending || pending.to !== to || (hold !== 'draft' && hold !== 'subagents' && hold !== 'background') ||
+        !allowsHold(pending, leaf, hold)) fail()
     const catalog = launchOptions()
     const current = () => forceBinding(tid, hold, useAgentStateStore.getState().byId[tid])
     const binding = current() ?? fail()

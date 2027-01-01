@@ -3098,7 +3098,43 @@ test.each(['subagents', 'draft'] as const)('pane accounts confirm exactly one ma
   } finally { store.drop('secret') }
 })
 
-test('pane accounts never force pool picks or another hold, and invalidate replaced consent', async () => {
+test('pane accounts confirm only the displayed Claude pool jobs, on this pane and this connection', async () => {
+  mock.agent = 'claude-code'
+  const pending = { ...queuedPick(), agentId: mock.agent, source: 'pool' as const, poolId: 'private-pool',
+    spawnId: mock.generation, backgroundRevision: 'opaque-revision' }
+  const { layout } = snapshot()
+  if (layout.type !== 'leaf') throw Error()
+  layout.poolId = pending.poolId
+  useAgentAccountsStore.setState({
+    accounts: [{ id: mock.account!, name: 'Work', agentId: 'claude-code', configDir: 'private' }],
+  })
+  const store = usePendingSwitchStore.getState()
+  try {
+    for (const patch of [{ poolId: 'different' }, { spawnId: 'different' }, { backgroundRevision: '' }]) {
+      store.queue({ ...pending, ...patch }, 'background')
+      expect((await currentPane()).account?.pending?.canForce).toBeUndefined()
+    }
+    store.queue(pending, 'background')
+    const pane = await currentPane()
+    expect(pane.account?.pending).toMatchObject({ hold: 'background', canForce: true })
+    expect(JSON.stringify(pane)).not.toContain('opaque-revision')
+    const stale = { ...await accountRequest(), op: 'account.force' as const }
+    await expect(execute(stale, connected)).rejects.toThrow()
+    const changed = { ...pending, backgroundRevision: 'replacement' }
+    store.queue(changed, 'background')
+    await expect(execute({ ...stale, confirmed: true }, connected)).rejects.toThrow()
+    let active = true
+    await execute({ ...await accountRequest(), op: 'account.force', confirmed: true }, () => active)
+    expect(mock.confirmSwitch).toHaveBeenCalledWith(changed, expect.objectContaining({ allowHold: 'background' }))
+    const { authorized } = mock.confirmSwitch.mock.calls[0][1]
+    expect(authorized()).toBe(true)
+    active = false
+    expect(authorized()).toBe(false)
+    expect(mock.pool).not.toHaveBeenCalled()
+  } finally { store.drop('secret') }
+})
+
+test('pane accounts never force pool subagent or another hold and invalidate replaced consent', async () => {
   const pending = queuedPick()
   const store = usePendingSwitchStore.getState()
   try {

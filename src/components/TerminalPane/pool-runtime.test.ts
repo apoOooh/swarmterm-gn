@@ -11,6 +11,9 @@ import { useAgentStateStore } from '@/store/agent-state-store'
 import { useNotificationPrefStore } from '@/store/notification-pref-store'
 import { usePoolRotationStore } from '@/store/pool-rotation-store'
 import { usePendingSwitchStore } from '@/store/pending-switch-store'
+import { useSubagentStore } from '@/store/subagent-store'
+import * as terminal from '@/tauri/terminal'
+import { confirmRemoteSwitch, switchNowForced } from './account-switch-runtime'
 import type { AccountPool } from '@/tauri/accounts'
 import type { AgentSessionEvent } from '@/tauri/sessions'
 import type { AgentLimitEvent } from '@/tauri/agent-state'
@@ -1319,5 +1322,60 @@ describe('pool wait runtime', () => {
     expect(io.deliver).not.toHaveBeenCalled()
     expect(io.notify).toHaveBeenCalledOnce()
     expect(io.notify).toHaveBeenCalledWith(expect.objectContaining({ title: expect.stringContaining('free again') }))
+  })
+})
+
+describe('pool background work', () => {
+  const hold = () => usePendingSwitchStore.getState().hold[id()]
+  afterEach(() => {
+    vi.restoreAllMocks()
+    useSubagentStore.setState({ byId: {}, sessions: {} })
+  })
+
+  it.each([false, true])('protects a build even after a waiting helper ends its turn (limited=%s)', async limited => {
+    const jobs = vi.spyOn(terminal, 'terminalBackgroundWork').mockResolvedValue('seven')
+    start()
+    const note = (edge: 'start' | 'stop') => useSubagentStore.getState().note(id(), { generation: 1, edge }, NOW - 200)
+    note('start')
+    if (limited) limit()
+    else rotations().switchNow(id(), 'b')
+    await flush()
+    expect(hold()).toBe('background')
+    note('stop')
+    tickAccountSwitches()
+    await flush()
+    expect(hold()).toBe('background')
+    expect(jobs).toHaveBeenCalledWith(id(), 'old')
+    expect(io.transfer).not.toHaveBeenCalled()
+    expect(JSON.stringify(io.log.mock.calls)).not.toContain('seven')
+    jobs.mockResolvedValue('')
+    tickAccountSwitches()
+    await flush()
+    expect(io.transfer).toHaveBeenCalledOnce()
+    expect(leaf().accountId).toBe('b')
+  })
+
+  it.each(['phone', 'desktop', 'join'])('rechecks the commands accepted on the %s', async via => {
+    const jobs = vi.spyOn(terminal, 'terminalBackgroundWork').mockResolvedValue('build')
+    start()
+    if (via === 'join') requestAccountSwitch(id(), 'b', undefined, 'p')
+    else rotations().switchNow(id(), 'b')
+    await flush()
+    const accept = () => {
+      if (via === 'desktop') switchNowForced(id(), 'background', pending())
+      else expect(confirmRemoteSwitch(pending(), {
+        authorized: () => true, profiles: { from: 'C:/a', to: 'C:/b' }, allowHold: 'background',
+      })).toBe(true)
+    }
+    expect(hold()).toBe('background')
+    jobs.mockResolvedValue('changed')
+    accept()
+    await flush()
+    expect(hold()).toBe('background')
+    expect(pending().backgroundApproval).toBeUndefined()
+    expect(io.transfer).not.toHaveBeenCalled()
+    accept()
+    await flush()
+    expect(leaf().accountId).toBe('b')
   })
 })
