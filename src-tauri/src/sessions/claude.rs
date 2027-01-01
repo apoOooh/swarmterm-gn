@@ -5,8 +5,11 @@
 //! best-effort per line — an unreadable line is skipped, an unreadable file
 //! contributes nothing.
 
-use super::{cached_head_title, clean_title, is_uuid, mtime_ms, thread, SessionEntry};
+#[cfg(test)]
+use super::SessionEntry;
+use super::{clean_title, thread};
 use serde_json::Value;
+#[cfg(test)]
 use std::path::Path;
 
 /// Claude's project-dir encoding: every non-alphanumeric char → `-`
@@ -21,7 +24,7 @@ pub fn encode_project_dir(folder: &str) -> String {
 /// First non-sidechain user message in the head of the file, cleaned for
 /// display. `None` ⇒ the file has no real prompt (warmup, `claude -p`
 /// one-shot) and is not worth suggesting.
-fn extract_title(head: &str) -> Option<String> {
+pub(crate) fn extract_title(head: &str) -> Option<String> {
     for line in head.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             continue;
@@ -40,39 +43,9 @@ fn extract_title(head: &str) -> Option<String> {
     None
 }
 
-pub fn scan(projects_root: &Path, folder: &str) -> Vec<SessionEntry> {
-    let dir = projects_root.join(encode_project_dir(folder));
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-            continue;
-        }
-        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        if !is_uuid(stem) {
-            continue;
-        }
-        let Some(title) = cached_head_title(&path, extract_title) else {
-            continue;
-        };
-        out.push(SessionEntry {
-            account_id: None,
-            agent_id: "claude-code".into(),
-            session_id: stem.to_owned(),
-            title,
-            cwd: folder.to_owned(),
-            updated_at_ms: mtime_ms(&path),
-        });
-    }
-    // No cap: the scan already paid to read every file's head, entries are
-    // ~200 bytes each, and the all-sessions dialog makes long lists usable.
-    out.sort_by_key(|s| std::cmp::Reverse(s.updated_at_ms));
-    out
+#[cfg(test)]
+pub fn scan(root: &Path, folder: &str) -> Vec<SessionEntry> {
+    crate::remote_catalog::picker::scan_root("claude-code", root, folder)
 }
 
 #[cfg(test)]

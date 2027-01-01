@@ -421,6 +421,8 @@ pub fn run() {
             commands::set_swarmterm_mcp,
             commands::inspect_account_mcp,
             commands::list_agent_sessions,
+            commands::list_resume_catalog,
+            commands::verify_resume_session,
             commands::read_agent_thread,
             commands::transfer_agent_session,
             commands::confirm_session_transfer,

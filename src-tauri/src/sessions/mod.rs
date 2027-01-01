@@ -140,12 +140,16 @@ pub struct SessionEntry {
     pub updated_at_ms: u64,
 }
 
-/// First 128 KB of a session file, lossily decoded. Session files can be
-/// hundreds of MB; the title always lives in the first few lines.
+/// Read a small head, completing only the last JSONL record. A real user
+/// prompt can start inside the head and end well after the 128 KiB mark.
 const HEAD_CAP: usize = 128 * 1024;
 
 pub(crate) fn read_head(path: &Path) -> Option<String> {
-    let mut file = std::fs::File::open(path).ok()?;
+    read_open_head(&mut std::fs::File::open(path).ok()?)
+}
+
+pub(crate) fn read_open_head(file: &mut std::fs::File) -> Option<String> {
+    use std::io::{BufRead, BufReader};
     let mut buf = vec![0u8; HEAD_CAP];
     let mut filled = 0;
     // Loop: File::read may return short counts well before EOF.
@@ -162,6 +166,16 @@ pub(crate) fn read_head(path: &Path) -> Option<String> {
         }
     }
     buf.truncate(filled);
+    if filled == HEAD_CAP && !buf.ends_with(b"\n") {
+        let line = buf.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+        let left = (8 << 20) - (filled - line);
+        let rest = BufReader::new(file.take(left as u64 + 1))
+            .read_until(b'\n', &mut buf)
+            .ok()?;
+        if rest > left {
+            buf.truncate(line);
+        }
+    }
     Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
@@ -282,82 +296,39 @@ pub(crate) fn home_dir() -> Option<std::path::PathBuf> {
     std::env::var(var).ok().map(std::path::PathBuf::from)
 }
 
-/// Everything resumable for `folder`, all three stores, fail-open each.
-/// File scans run on a blocking thread (they touch possibly-cold disk);
-/// the OpenCode subprocess is already async.
+/// File scans run on a blocking thread. Qwen and OpenCode keep their
+/// existing single-store formats.
 pub async fn list_all(
     folder: String,
     accounts: Vec<crate::accounts::AgentAccount>,
     account_id: Option<String>,
-) -> Vec<SessionEntry> {
-    let include_opencode = account_id.is_none();
+) -> Vec<crate::remote_catalog::picker::DesktopEntry> {
+    let all = account_id.is_none();
     let scan_folder = folder.clone();
     let files = tauri::async_runtime::spawn_blocking(move || {
-        let mut out = Vec::new();
-        if account_id.is_none() {
-            if let Some(root) = claude_projects_root() {
-                out.extend(claude::scan(&root, &scan_folder));
-            }
-            if let Some(root) = codex_sessions_root() {
-                out.extend(codex::scan(&root, &scan_folder));
-            }
+        let mut out =
+            crate::remote_catalog::picker::desktop(&scan_folder, &accounts, account_id.as_deref());
+        if all {
             if let Some(root) = qwen_projects_root() {
-                out.extend(qwen::scan(&root, &scan_folder));
+                out.extend(
+                    qwen::scan(&root, &scan_folder)
+                        .into_iter()
+                        .map(crate::remote_catalog::picker::DesktopEntry::from),
+                );
             }
-        }
-        for account in accounts {
-            if account_id.as_deref().is_some_and(|id| id != account.id) {
-                continue;
-            }
-            let mut entries = match account.agent_id.as_str() {
-                "claude-code" => claude::scan(
-                    &Path::new(&account.config_dir).join("projects"),
-                    &scan_folder,
-                ),
-                "codex" => codex::scan(
-                    &Path::new(&account.config_dir).join("sessions"),
-                    &scan_folder,
-                ),
-                _ => vec![],
-            };
-            for entry in &mut entries {
-                entry.account_id = Some(account.id.clone());
-            }
-            out.extend(entries);
         }
         out
     });
     let mut entries = files.await.unwrap_or_default();
-    entries = dedup_newest(entries);
-    if include_opencode {
-        entries.extend(opencode::scan(&folder).await);
+    if all {
+        entries.extend(
+            opencode::scan(&folder)
+                .await
+                .into_iter()
+                .map(crate::remote_catalog::picker::DesktopEntry::from),
+        );
     }
     entries
-}
-
-/// Share mode and transfers put one session in several stores; list it once,
-/// under the store whose copy was written last. After a move to another
-/// subscription that is the copy the user carried on with, not the stale
-/// source.
-fn dedup_newest(entries: Vec<SessionEntry>) -> Vec<SessionEntry> {
-    let mut index: std::collections::HashMap<(String, String), usize> =
-        std::collections::HashMap::new();
-    let mut out: Vec<SessionEntry> = Vec::new();
-    for entry in entries {
-        let key = (entry.agent_id.clone(), entry.session_id.clone());
-        match index.get(&key) {
-            Some(&i) => {
-                if entry.updated_at_ms > out[i].updated_at_ms {
-                    out[i] = entry;
-                }
-            }
-            None => {
-                index.insert(key, out.len());
-                out.push(entry);
-            }
-        }
-    }
-    out
 }
 
 /// One session's conversation for the read-only thread view. The store root
@@ -401,27 +372,6 @@ pub async fn read_thread(
 #[cfg(test)]
 mod account_tests {
     use super::*;
-
-    #[test]
-    fn duplicate_sessions_list_once_under_the_newest_copy() {
-        let entry = |account: Option<&str>, id: &str, at: u64| SessionEntry {
-            account_id: account.map(Into::into),
-            agent_id: "claude-code".into(),
-            session_id: id.into(),
-            title: "t".into(),
-            cwd: "C:/w".into(),
-            updated_at_ms: at,
-        };
-        let out = dedup_newest(vec![
-            entry(None, "a", 1),
-            entry(None, "b", 5),
-            entry(Some("p2"), "a", 9),
-            entry(Some("p2"), "b", 2),
-        ]);
-        assert_eq!(out.len(), 2);
-        assert_eq!(out[0].account_id.as_deref(), Some("p2"));
-        assert_eq!(out[1].account_id, None);
-    }
 
     #[test]
     fn exact_session_inspection_is_bound_to_its_account_profile() {

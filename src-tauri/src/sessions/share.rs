@@ -66,7 +66,7 @@ pub(crate) fn remote_root(root: PathBuf, default_profile: bool) -> Option<PathBu
     remote_root_in(root, default_profile, load(), shared_root().ok().as_deref())
 }
 
-fn remote_root_in(
+pub(crate) fn remote_root_in(
     root: PathBuf,
     default_profile: bool,
     settings: ShareSettings,
@@ -198,6 +198,7 @@ fn merge_tree(src: &Path, dst: &Path, backup: &Path) -> Result<(), String> {
 }
 
 mod transfer;
+pub(crate) use transfer::locate;
 pub use transfer::transfer;
 
 /// Verify the visible destination in the profile's own Claude config.
