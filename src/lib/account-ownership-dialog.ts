@@ -11,61 +11,137 @@
  * in the generation it just started. Rewriting the transcript's account
  * record instead would defeat the CLI's own check — never do that.
  *
- * Pure: reads the screen text and says which key comes next. Anything but
- * exactly these three options in this order (a reworded or numbered menu,
- * a different dialog) answers null, and the user answers it themselves.
+ * The same login in a different organization can also offer a fourth,
+ * permanent choice. Only the third, one-time copy is ever confirmed.
  */
 
 export const OWNERSHIP_TITLE = 'This session belongs to another account'
 
-const OPTIONS = [/^Exit Claude Code$/, /^Change login$/, /^Copy to .+ and continue$/] as const
+const ORGANIZATION_TITLE = 'This session belongs to another organization'
 const TARGET = 2
 const SELECTED = /^[❯>]\s+/
 
 export interface OwnershipDialog {
-  /** Option the CLI's cursor is on (0 Exit, 1 Change login, 2 Copy). */
+  /** 0 Exit, 1 Change login, 2 Copy, 3 permanent approval (never chosen). */
   selected: number
 }
 
 export interface TransferDialog extends OwnershipDialog {
   /** Compared in memory only. Never log the account or organization. */
   target: string
+  /** A resize can change wrapping, never the menu variant. */
+  variant?: 'organization' | 'compact'
 }
 
-export function readOwnershipDialog(screen: string): TransferDialog | null {
-  const rows = screen.split('\n').map((r) => r.trim())
-  const title = rows.lastIndexOf(OWNERSHIP_TITLE)
-  if (title === -1) return null
-  const footer = rows.findIndex((r, i) => i > title && r === 'enter to confirm · esc to exit')
-  if (footer === -1 || rows.slice(footer + 1).some(Boolean)) return null
-  // Options start after the "Logged in as" row; a long "Copy to" label wraps
-  // onto the next row, so join every row that does not start a new option.
-  const logged = rows.findIndex((r, i) => i > title && i < footer && r.startsWith('Logged in as '))
-  if (logged === -1) return null
-  const options: { text: string; selected: boolean }[] = []
-  for (const raw of rows.slice(logged + 1, footer)) {
-    if (raw === '') continue
-    const selected = SELECTED.test(raw)
-    const text = raw.replace(SELECTED, '')
-    const starts = OPTIONS.some((re, n) => (n === TARGET ? text.startsWith('Copy to ') : re.test(text)))
-    if (starts || options.length === 0) options.push({ text, selected })
-    else if (selected) return null
-    else options[options.length - 1].text += ` ${text}`
+// readScreenText supplies rendered xterm rows. A footer is live only at the
+// bottom of that screen, even if the TUI had to wrap the hints.
+function dialogRows(screen: string, footer: string): string[] | null {
+  const rows = screen.split('\n').map(r => r.trim()).filter(Boolean)
+  let tail = rows.pop() ?? ''
+  while (tail.length < footer.length && rows.length) tail = rows.pop() + ' ' + tail
+  return tail === footer ? rows : null
+}
+
+// A row break can stand for a space or split a word. When the expected
+// wording is known we can check either without ignoring literal spaces.
+function matchesWrapped(text: string, expected: string): boolean {
+  let i = 0
+  for (let j = 0; j < text.length; j++) {
+    if (text[j] === '\n') {
+      if (expected[i] === ' ') i++
+    } else if (text[j] !== expected[i++]) return false
   }
-  if (options.length !== OPTIONS.length) return null
-  if (!options.every((o, n) => OPTIONS[n].test(o.text))) return null
-  const selected = options.findIndex((o) => o.selected)
-  if (selected === -1 || options.filter((o) => o.selected).length !== 1) return null
-  const target = rows[logged].slice('Logged in as '.length).trim()
-  if (!target || options[TARGET].text !== `Copy to ${target} and continue`) return null
-  return { selected, target }
+  return i === expected.length
+}
+
+// Claude wraps each label independently. Only the email can be joined
+// mid-word without guessing: the native recipient check forbids spaces in
+// it. Preserve spaces between organization words and never strip a typed
+// space from the middle of a login.
+function unwrapTarget(text: string): string {
+  const org = text.search(/[ \n]\(/)
+  if (org === -1) return text.replaceAll('\n', ' ')
+  const email = text.slice(0, org).replaceAll('\n', '')
+  // A personal organization's name can repeat the long email. Only
+  // reconstruct that word when it equals the login character for character.
+  const possessive = text.slice(org + 2).match(/^(.+?)(['’])\n?s[ \n](.*)$/s)
+  if (possessive && matchesWrapped(possessive[1], email)) {
+    return `${email} (${email}${possessive[2]}s ${possessive[3].replaceAll('\n', ' ')}`
+  }
+  return email + text.slice(org).replaceAll('\n', ' ')
+}
+
+// If two independently drawn labels both break the same long word, a
+// second spelling may be possible. It must pass the same native identity
+// check before the first key. Never remove an actual space.
+function joinedTarget(text: string): string | undefined {
+  const org = text.search(/[ \n]\(/)
+  if (org === -1) return undefined
+  const name = text.slice(org + 2)
+  if (!name.includes('\n') || name.includes(' ')) return undefined
+  return text.slice(0, org).replaceAll('\n', '') + ' (' + name.replaceAll('\n', '')
+}
+
+// Check the fixed wording with soft wraps treated as spaces. Keep the
+// original breaks in the destination so unwrapTarget can check the email.
+function labelValue(rows: string[], prefix: string, suffix = ''): string | null {
+  const text = rows.join('\n')
+  const label = text.replaceAll('\n', ' ')
+  if (!label.startsWith(prefix) || !label.endsWith(suffix)) return null
+  return text.slice(prefix.length, text.length - suffix.length)
+}
+
+export function readOwnershipDialog(screen: string, expected?: string, hardWrap = false): TransferDialog | null {
+  const rows = dialogRows(screen, 'enter to confirm · esc to exit')
+  if (!rows) return null
+  const start = rows.map(r => /^This session( |$)/.test(r)).lastIndexOf(true)
+  if (start === -1) return null
+  const details = rows.findIndex((r, i) => i > start && /^(Started as|Logged in as)( |$)/.test(r))
+  if (details === -1) return null
+  const title = rows.slice(start, details).join(' ')
+  if (title !== OWNERSHIP_TITLE && title !== ORGANIZATION_TITLE) return null
+  const logged = rows.findIndex((r, i) => i >= details && /^Logged in as( |$)/.test(r))
+  const exit = rows.findIndex((r, i) => i > logged && r.replace(SELECTED, '') === 'Exit Claude Code')
+  if (logged === -1 || exit === -1 || rows.slice(details, exit).some(r => SELECTED.test(r))) return null
+  const login = rows.slice(logged, exit).join('\n').slice('Logged in as'.length).trim()
+  if (!login) return null
+
+  const menu = rows.slice(exit)
+  const selected = menu.findIndex(r => SELECTED.test(r))
+  if (selected === -1 || menu.filter(r => SELECTED.test(r)).length !== 1) return null
+  menu[selected] = menu[selected].replace(SELECTED, '')
+  if (menu[1] !== 'Change login') return null
+  const permanent = menu.findIndex(r => r.startsWith('Continue,'))
+  const copy = labelValue(menu.slice(TARGET, permanent < 0 ? undefined : permanent), 'Copy to ', ' and continue')
+  if (!copy) return null
+  // The two labels wrap at different columns. One may show the whole
+  // organization word where the other breaks it.
+  const joined = joinedTarget(login)
+  const candidates = hardWrap ? [joined] : [expected, unwrapTarget(login), unwrapTarget(copy), joined]
+  const target = candidates.find(t => t && matchesWrapped(login, t) && matchesWrapped(copy, t))
+  if (!target) return null
+  if (title === ORGANIZATION_TITLE) {
+    // Claude Code 2.1.358 shows both sides of the permanent approval.
+    // Require the same login throughout, even though we never choose it.
+    const source = rows.slice(details, logged).join('\n').match(/^Started as\s+(.+)$/s)?.[1].replaceAll('\n', '')
+    if (!source || !/^\S+@\S+$/.test(source) || !target.startsWith(source + ' (') || permanent <= TARGET) return null
+    const move = labelValue(menu.slice(permanent), "Continue, and don't ask again for ")?.match(/^(.+?)[ \n]→[ \n](.+)$/s)
+    if (!move || move[1].replaceAll('\n', '') !== source || !matchesWrapped(move[2], target)) return null
+  } else {
+    if (permanent !== -1) return null
+    if (details !== logged && !/^Started as +another account$/.test(rows.slice(details, logged).join(' '))) return null
+  }
+  if (selected > TARGET && selected !== permanent) return null
+  const dialog: TransferDialog = { selected: selected === permanent ? 3 : selected, target }
+  if (title === ORGANIZATION_TITLE) dialog.variant = 'organization'
+  else if (details === logged) dialog.variant = 'compact'
+  return dialog
 }
 
 export const KEY_DOWN = '\x1b[B'
 export const KEY_ENTER = '\r'
 
-/** The next key toward "Copy to … and continue"; null when the cursor sits
- *  below it (never seen; no guessing which way the menu wraps). */
+/** Never wrap around from the permanent option to reach "Copy". */
 export function ownershipKey(d: OwnershipDialog): string | null {
   if (d.selected === TARGET) return KEY_ENTER
   return d.selected < TARGET ? KEY_DOWN : null
@@ -89,21 +165,21 @@ const CONSENT_OPTIONS = [/^Continue$/, /^Go Back$/] as const
 
 const SHARE_WARNING = "Continuing this conversation in a new account shares its history, including the files that Claude read, with that account. Its organization's admins may be able to read it."
 
-export function readShareConsent(screen: string): TransferDialog | null {
-  const rows = screen.split('\n').map((r) => r.trim())
+export function readShareConsent(screen: string, expected?: string): TransferDialog | null {
+  const rows = dialogRows(screen, 'enter to confirm · esc to cancel')
+  if (!rows) return null
   let title = -1
-  for (let i = rows.length - 1; i >= 0 && title === -1; i--) if (rows[i].startsWith('Copy this session to ')) title = i
+  for (let i = rows.length - 1; i >= 0 && title === -1; i--) if (/^Copy this( |$)/.test(rows[i])) title = i
   if (title === -1) return null
-  const frame = rows.slice(title).filter(Boolean)
-  if (frame.pop() !== 'enter to confirm · esc to cancel' || frame.length < 4) return null
+  const frame = rows.slice(title)
+  if (frame.length < 3) return null
   const options = frame.splice(-2).map((r) => ({ selected: SELECTED.test(r), text: r.replace(SELECTED, '') }))
   if (!options.every((o, n) => CONSENT_OPTIONS[n].test(o.text))) return null
   if (options.filter((o) => o.selected).length !== 1) return null
-  const heading = frame.join(' ')
-  const suffix = `? ${SHARE_WARNING}`
-  if (!heading.endsWith(suffix)) return null
-  const target = heading.slice('Copy this session to '.length, -suffix.length)
-  return target ? { selected: options.findIndex((o) => o.selected), target } : null
+  const label = labelValue(frame, 'Copy this session to ', `? ${SHARE_WARNING}`)
+  if (!label) return null
+  const target = expected && matchesWrapped(label, expected) ? expected : unwrapTarget(label)
+  return { selected: options.findIndex((o) => o.selected), target }
 }
 
 export const KEY_UP = '\x1b[A'

@@ -1,4 +1,6 @@
+import { Terminal } from '@xterm/headless'
 import { describe, expect, it } from 'vitest'
+import { readRemoteScreen } from './terminal-screen'
 import { KEY_DOWN, KEY_ENTER, KEY_UP, ownershipKey, readOwnershipDialog, readShareConsent, shareConsentKey } from './account-ownership-dialog'
 
 // As Claude Code 2.1.341 drew it after a switch (account names replaced).
@@ -23,6 +25,32 @@ describe('readOwnershipDialog', () => {
     for (const selected of [0, 1, 2]) {
       expect(readOwnershipDialog(screen(selected))).toEqual({ selected, target: 'work@example.test (Example Org)' })
     }
+  })
+
+  it('checks both wrapped names in a split pane, even when they wrap at different words', () => {
+    const narrow = screen(0, ['Copy to work@example.test (Example', 'Org) and continue'])
+      .replace('Logged in as  work@example.test (Example Org)', 'Logged in as  work@example.test\n                (Example Org)')
+    expect(readOwnershipDialog(narrow)).toEqual({ selected: 0, target: 'work@example.test (Example Org)' })
+    expect(readOwnershipDialog(narrow.replace('(Example Org)', '(Other Org)'))).toBeNull()
+    expect(readOwnershipDialog(narrow.replace('(Example Org)', '(Example Org)\n  Another option'))).toBeNull()
+    expect(readOwnershipDialog(narrow.replace('  (Example Org)', '❯ (Example Org)'))).toBeNull()
+  })
+
+  it('only takes the one-time copy in the four-option organization dialog', () => {
+    const org = screen(2)
+      .replace('another account', 'another\n  organization')
+      .replace('Started as    another account', 'Started as    work@example.test')
+      .replace('    continue', "    continue\n    Continue, and don't ask again for\n    work@example.test → work@example.test\n    (Example Org)")
+    const copy = readOwnershipDialog(org)
+    expect(copy).toMatchObject({ selected: 2, target: 'work@example.test (Example Org)' })
+    expect(ownershipKey(copy!)).toBe(KEY_ENTER)
+    const persistent = org.replace('❯ Copy', '  Copy').replace('  Continue,', '❯ Continue,')
+    expect(ownershipKey(readOwnershipDialog(persistent)!)).toBeNull()
+    expect(readOwnershipDialog(org.replace('Started as    work@', 'Started as    other@'))).toBeNull()
+    expect(readOwnershipDialog(org.replace('work@example.test →', 'other@example.test →'))).toBeNull()
+    expect(readOwnershipDialog(org.replace('→ work@', '→ other@'))).toBeNull()
+    expect(readOwnershipDialog(org.replace("don't ask", "always ask"))).toBeNull()
+    expect(readOwnershipDialog(org.replace('another\n  organization', 'another account'))).toBeNull()
   })
 
   it('answers null for anything else', () => {
@@ -59,7 +87,78 @@ const consent = (cursor: number) =>
     '  enter to confirm · esc to cancel'
   ].join('\n')
 
+// A TUI wraps at spaces, hard-breaking a word longer than its text column.
+function wrap(row: string, width: number): string {
+  const lines: string[] = []
+  while (row.length > width) {
+    const space = row.lastIndexOf(' ', width)
+    const cut = space > 0 ? space : width
+    lines.push(row.slice(0, cut))
+    row = row.slice(cut).trimStart()
+  }
+  return [...lines, row].join('\r\n  ')
+}
+
+it('recognizes the same verified login and warning across pane widths and line breaks', () => {
+  const email = 'worker@example.test'
+  const target = `${email} (${email}'s Organization)`
+  const warning = consent(0).split('\n').slice(3, 6).map(r => r.trim()).join(' ')
+  for (let width = 20; width <= 140; width++) {
+    const render = (rows: string[]) => rows.map(row => '  ' + wrap(row, width - 2)).join('\r\n\r\n')
+    const owner = render([
+      'This session belongs to another account', 'Started as    another account', 'Logged in as  ' + target,
+      '❯ Exit Claude Code', '  Change login', '  Copy to ' + target + ' and continue', 'enter to confirm · esc to exit'
+    ])
+    const share = render(['Copy this session to ' + target + '?', warning, 'Continue', '> Go Back', 'enter to confirm · esc to cancel'])
+    expect(readOwnershipDialog(owner), 'copy at ' + width).toEqual({ selected: 0, target })
+    expect(readShareConsent(share), 'consent at ' + width).toEqual({ selected: 1, target })
+    expect(readOwnershipDialog(owner.replace('worker', 'other'))).toBeNull()
+    expect(readShareConsent(share.replace('files', 'notes'))).toBeNull()
+    expect(readShareConsent(share + '\r\n❯ draft')).toBeNull()
+  }
+})
+
+it('reads only the live xterm cells after cursor movement, styling and screen clear', async () => {
+  const term = new Terminal({ allowProposedApi: true, cols: 72, rows: 24 })
+  const draw = async (frame: string) => {
+    const data = '\x1b[2J\x1b[H\x1b[1m' + frame.replaceAll('\n', '\r\n') + '\x1b[0m\x1b[H'
+    await new Promise<void>(resolve => term.write(data, resolve))
+    return readRemoteScreen(term).rows.join('\n')
+  }
+  try {
+    expect(readOwnershipDialog(await draw(screen(2)))).toEqual({ selected: 2, target: 'work@example.test (Example Org)' })
+    expect(readShareConsent(await draw(consent(1)))).toEqual({ selected: 1, target: 'work@example.test (Example Org)' })
+    expect(readShareConsent(await draw('❯ draft'))).toBeNull()
+  } finally { term.dispose() }
+})
+
 describe('readShareConsent', () => {
+  it('requires an exact personal organization when the repeated email wraps at different columns', () => {
+    const email = 'long.login.for.the.account@example.test'
+    const target = `${email} (${email}'s Organization)`
+    const owner = screen(0, [
+      `Copy to ${email}`, "(long.login.for.the.account@exam", "ple.test's Organization) and continue"
+    ]).replace('work@example.test (Example Org)', `${email}\n   (${email}'s\n   Organization)`)
+    const share = consent(1).replace('work@example.test (Example\n  Org)', `${email}\n  (long.login.for.the.account@\n  example.test's Organization)`)
+    expect(readOwnershipDialog(owner)).toEqual({ selected: 0, target })
+    expect(readShareConsent(share)).toEqual({ selected: 1, target })
+    expect(readOwnershipDialog(owner.replace('Copy to long.', 'Copy to other.'))).toBeNull()
+    expect(readOwnershipDialog(owner.replace('(long.login', '(other.login'))).toBeNull()
+    expect(readShareConsent(share.replace('(long.login', '(other.login'))?.target).not.toBe(target)
+  })
+
+  it('reassembles only line breaks in a long email, with the same exact organization', () => {
+    const owner = screen(0, ['Copy to work@exam', 'ple.test (Example Org) and continue'])
+      .replace('Logged in as  work@', 'Logged in as  work\n       @')
+    const share = consent(1).replace('work@example.', 'work@example.\n  ')
+    const target = 'work@example.test (Example Org)'
+    expect(readOwnershipDialog(owner)).toEqual({ selected: 0, target })
+    expect(readShareConsent(share)).toEqual({ selected: 1, target })
+    expect(readOwnershipDialog(owner.replace('work\n', 'other\n'))).toBeNull()
+    expect(readOwnershipDialog(owner.replace('work\n', 'work '))).toBeNull()
+    expect(readOwnershipDialog(owner.replace('ple.test', 'Xple.test'))).toBeNull()
+  })
+
   it('finds the cursor and moves up to Continue', () => {
     expect(readShareConsent(consent(1))).toEqual({ selected: 1, target: 'work@example.test (Example Org)' })
     expect(shareConsentKey({ selected: 1 })).toBe(KEY_UP)

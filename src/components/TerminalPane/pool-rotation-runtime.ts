@@ -64,6 +64,30 @@ function findLeaf(terminalId: string) {
   return undefined
 }
 
+// A fixed pane has no rotation entry. Keep its authenticated cutoff separate
+// from the shared block: a sibling on the same account has no work to resume.
+const fixedLimits = new Map<string, { event: AgentLimitEvent; account: MemberId; until: number; pooled: boolean }>()
+// A delayed or repeated StopFailure can arrive after the next turn ended.
+const lastWorkAt = new Map<string, number>()
+
+function currentFixedLimit(id: string, now: number): boolean {
+  const hit = fixedLimits.get(id)
+  if (!hit) return false
+  const { event, account, until, pooled } = hit
+  const leaf = findLeaf(id)
+  const login = useAgentAccountsStore.getState().statuses[accountUsageKey('claude-code', account ?? undefined)]
+  // Profiles outside all pools never get a shared block. Their own
+  // authenticated event still expires at its original reset.
+  return now < until && (!pooled || (useAccountPoolStore.getState().blocks[blockKey(account)] ?? 0) >= until) &&
+    login?.state === 'connected' && login.identity === event.identity &&
+    !!leaf && !leaf.unverifiedSession && (leaf.accountId ?? null) === account &&
+    (leaf.sessionId ?? leaf.resumeSessionId) === event.sessionId && livePoolProcess(leaf, event.spawnId)
+}
+
+function pruneFixedLimits(): void {
+  for (const id of fixedLimits.keys()) if (!currentFixedLimit(id, Date.now())) fixedLimits.delete(id)
+}
+
 function liveThreshold(r: PoolRotation, pool: AccountPool, now: number): boolean {
   if (r.trigger !== 'threshold') return true
   const usage = currentMemberLookup(pool)(r.fromAccount)?.usage
@@ -307,7 +331,16 @@ function tickPane(terminalId: string, now = Date.now()): void {
     usePoolRotationStore.getState().reset(terminalId, s.current)
     return
   }
-  apply(terminalId, decideRotation(s), s.current)
+  let action = decideRotation(s)
+  // Only an eligible move off a live block may consume this evidence. Use
+  // the normal hard-limit path, including its single-use reset wait.
+  if (fixedLimits.has(terminalId) && (action.kind === 'queue' || action.kind === 'wait-reset')) {
+    if (action.patch.trigger === 'blocked' && s.currentBlockedUntil && currentFixedLimit(terminalId, now)) {
+      action = decideHardLimit(s, s.currentBlockedUntil)
+    }
+    fixedLimits.delete(terminalId)
+  }
+  apply(terminalId, action, s.current)
 }
 
 export function tickPoolRotations(): void {
@@ -316,10 +349,22 @@ export function tickPoolRotations(): void {
 
 function onSwitchOutcome(p: PendingSwitch, outcome: SwitchOutcome): void {
   const store = usePoolRotationStore.getState()
-  const r = store.get(p.terminalId)
-  if (r === undefined || r.phase !== 'waiting-idle') return
   const now = Date.now()
   const from: MemberId = p.from ?? null
+  if (p.joinPoolId) {
+    // A provisional join has no rotation entry while its source is outside
+    // the pool. Adopt only a proven cutoff, after the transfer gates passed.
+    const hit = fixedLimits.get(p.terminalId)
+    if (!hit || outcome.kind !== 'switched' || outcome.fresh || !currentFixedLimit(p.terminalId, now) ||
+        hit.account !== from || hit.event.identity !== p.binding?.fromIdentity ||
+        hit.event.sessionId !== p.sessionId || hit.event.spawnId !== p.spawnId) return
+    fixedLimits.delete(p.terminalId)
+    const joining = store.ensure(p.terminalId, p.joinPoolId, from, now)
+    if (joining.phase !== 'idle' || joining.paused || joining.suppressedFor === from) return
+    store.setPhase(p.terminalId, 'waiting-idle', { trigger: 'hard-limit', target: p.to ?? null, handoffs: 'none' })
+  }
+  const r = store.get(p.terminalId)
+  if (r === undefined || r.phase !== 'waiting-idle') return
   switch (outcome.kind) {
     case 'held':
     case 'stale':
@@ -339,7 +384,7 @@ function onSwitchOutcome(p: PendingSwitch, outcome: SwitchOutcome): void {
         targetIdentity: p.binding?.toIdentity,
         sessionId: p.sessionId,
         spawnId: undefined,
-        leftAccounts: [...r.leftAccounts.filter((m) => m !== from), from]
+        leftAccounts: p.joinPoolId ? r.leftAccounts : [...r.leftAccounts.filter((m) => m !== from), from]
       })
       return
     case 'dropped':
@@ -436,7 +481,14 @@ function onLimit(e: AgentLimitEvent, active?: () => boolean): 'pending' | void {
   // The block that stays is the later one; this pane's cycle must carry the
   // same reset as the "blocked" cycle other ticks derive from it (one key).
   const blockedUntil = pooled && existing !== undefined && existing > until ? existing : until
+  if ((lastWorkAt.get(e.terminalId) ?? 0) > e.atMs) return
+  if (!leaf.unverifiedSession && (!leaf.poolId || usePendingSwitchStore.getState().byId[e.terminalId]?.joinPoolId === leaf.poolId)) {
+    const previous = fixedLimits.get(e.terminalId)
+    if (!previous || previous.event.atMs < e.atMs) fixedLimits.set(e.terminalId, { event: e, account, until, pooled })
+    return
+  }
   if (!pooled || !leaf.poolId || !poolById(leaf.poolId)?.members.includes(account)) return
+  fixedLimits.delete(e.terminalId)
   const r = usePoolRotationStore.getState().ensure(e.terminalId, leaf.poolId, account, now)
   // Queued off a block while this pane still worked: its turn has now been
   // cut off too, so the continue prompt must say so (it is built at delivery).
@@ -536,12 +588,28 @@ export function startPoolRotationRuntime(): () => void {
     tickPane(e.terminalId)
   })
   const timer = window.setInterval(() => {
+    pruneFixedLimits()
+    for (const id of lastWorkAt.keys()) if (!useAgentStateStore.getState().byId[id]) lastWorkAt.delete(id)
     for (const [key, { event, expires }] of deferred) {
       if (Date.now() >= expires || onLimit(event, active) !== 'pending') deferred.delete(key)
     }
     tickPoolRotations()
   }, HOLD_RECHECK_MS)
+  // Forget a cleared block immediately, even if a different pane hits
+  // another limit before the next tick.
+  const unsubscribeBlocks = useAccountPoolStore.subscribe((cur, prev) => {
+    if (cur.blocks !== prev.blocks) pruneFixedLimits()
+  })
+  const unsubscribePanes = useAppStore.subscribe((cur, prev) => {
+    if (cur.workspaces !== prev.workspaces) pruneFixedLimits()
+  })
   const unsubscribe = useAgentStateStore.subscribe((cur, prev) => {
+    for (const id in cur.byId) {
+      const state = cur.byId[id]
+      if (state === prev.byId[id] || state.state !== 'working') continue
+      lastWorkAt.set(id, state.sinceMs)
+      if (state.sinceMs >= (fixedLimits.get(id)?.event.atMs ?? Infinity)) fixedLimits.delete(id)
+    }
     for (const id of Object.keys(usePoolRotationStore.getState().byId)) {
       if (cur.byId[id] === prev.byId[id]) continue
       const r = usePoolRotationStore.getState().get(id)
@@ -561,6 +629,10 @@ export function startPoolRotationRuntime(): () => void {
   return () => {
     disposed = true
     window.clearInterval(timer)
+    unsubscribeBlocks()
+    unsubscribePanes()
+    fixedLimits.clear()
+    lastWorkAt.clear()
     unsubscribe()
     setPoolSwitchObserver(undefined)
     setPoolTargetCheck(undefined)

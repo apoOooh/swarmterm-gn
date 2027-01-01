@@ -101,31 +101,44 @@ export function claudeInlineDialog(rows: readonly string[]): string[] | undefine
   return rows.slice(at, top)
 }
 
-// Esc cancels the retry timer. Require both matching reset times, then
-// consume only complete status segments. Never ignore a trailing dialog.
+// Claude may include a date across midnight. Match the same reset twice,
+// even when the clock or the optional credits hint wraps onto another row.
+const retryTime = /^(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)(?:0?[1-9]|[12]\d|3[01]),)?(?:(?:0?[1-9]|1[012])(?::[0-5]\d)?[ap]m|(?:[01]?\d|2[0-3]):[0-5]\d)$/
+const retryBanner = /^⚠\uFE0F?usagelimitreached·limitresets([a-z0-9,:]{3,16})continuingautomaticallyat\1·esctocancel(?:·\/usage-creditstocontinuenow)?/u
+
+// Esc cancels the retry timer. Consume only complete status segments.
+// Never ignore a trailing dialog.
 const retryStatus = [
   /^(?:5h|7d)(?:--|[█░]{1,32}\d{1,3}%(?:(?:now|(?:\d+[dhm]){1,2})(?:left)?)?)$/,
-  /^(?:opus|sonnet|haiku|fable)\d+(?:\.\d+)?(?:\(\d+[km]\))?(?:low|medium|high|xhigh|max|auto)?(?:[█░]{1,32}|ctx)(?:—|\d+(?:\.\d+)?[km]?\/\d+(?:\.\d+)?[km]?(?:\d{1,3}%)?)(?:\(\$\d+\.\d\d\))?$/,
+  /^(?:opus|sonnet|haiku|fable)\d+(?:\.\d+)?(?:\(\d+[km](?:context)?\))?(?:low|medium|high|xhigh|max|auto)?(?:[█░]{1,32}|ctx)(?:—|\d+(?:\.\d+)?[km]?\/\d+(?:\.\d+)?[km]?(?:\d{1,3}%)?)(?:\(\$\d+\.\d\d\))?$/,
   /^cache(?:\d{1,3}%)?\((?:cold|warm(?:now|(?:\d+[dhm]){1,2})(?:left)?)\)$/,
   /^agents(?:loading\.{3}|\d+(?:\(\d+total(?:,\d+(?:\.\d+)?[km]?,\$\d+\.\d\d)?\))?)$/,
   /^agents\d+\(≈\d+(?:\.\d+)?[km]?,≈\$\d+\.\d\d\)$/,
   /^(?:in|out|tools)[█░]{1,32}\d+(?:\.\d+)?[km]?$/,
   /^■(?:cached|written|input|output|thinking|text|tools)\d{1,3}%$/,
   /^mcp[✓✗…]$/,
+  /^\0$/,
+  /^(?:⏵⏵(?:automode|acceptedits|bypasspermissions)|⏸(?:manual|plan)mode)on(?:\(shift\+tabtocycle\))?(?:·\?forshortcuts)?(?:·←(?:for|\d+)agents?)?$/,
   // A narrow pane cuts a long row off. What is left holds numbers only.
-  /^(?:opus|sonnet|haiku|fable)\d+(?:\.\d+)?(?:\(\d+[km]\))?(?:low|medium|high|xhigh|max|auto)?(?:[█░]{1,32}|ctx)[\d.km/%($]*…$/,
+  /^(?:opus|sonnet|haiku|fable)\d+(?:\.\d+)?(?:\(\d+[km](?:context)?\))?(?:low|medium|high|xhigh|max|auto)?(?:[█░]{1,32}|ctx)[\d.km/%($]*…$/,
   /^agents\d+\((?:≈?\d+(?:\.\d+)?[km]?)?(?:t(?:o(?:t(?:a(?:l)?)?)?)?)?[\d.km,$≈]*…$/,
 ]
 
 export function claudeRetryFooter(rows: readonly string[]): boolean {
-  const footer = rows.join('').replace(/[\s\u2800]/gu, '').toLowerCase()
-  const banner = /^⚠\uFE0F?usagelimitreached·limitresets(\d{1,2}(?::\d{2})?(?:am|pm))continuingautomaticallyat\1·esctocancel·\/usage-creditstocontinuenow/u.exec(footer)
-  if (!banner) return false
+  if (!rows.some(row => row.includes('⚠'))) return false
+  // Swarmterm packs the branch on a single row. Verify its boundaries
+  // before removing whitespace so a branch can never absorb a new control.
+  // Only a verified segment gets the private marker, never a bare ⎇.
+  if (rows.some(row => row.includes('\0'))) return false
+  const footer = rows.map(row => row.replace(/(^|\|)\s*⎇\s+[\w./-]+…?\s*(?=\||$)/g, '$1\0'))
+    .join('').replace(/[\s\u2800]/gu, '').toLowerCase()
+  const banner = retryBanner.exec(footer)
+  if (!banner || !retryTime.test(banner[1])) return false
   // Reassemble wrapped rows first. Wide layouts use pipes, while narrow
   // layouts put the same status segments directly after one another.
   const status = footer.slice(banner[0].length)
   if (!status) return true
-  const boundary = /\|?(?=(?:5h|7d)(?:[█░]|--)|opus|sonnet|haiku|fable|cache(?=[\d(])|agents|mcp|(?:in|out|tools)[█░]|■)/
+  const boundary = /\|?(?=(?:5h|7d)(?:[█░]|--)|opus|sonnet|haiku|fable|cache(?=[\d(])|agents(?=\d|loading)|mcp|(?:in|out|tools)[█░]|■|\0|⏵⏵|⏸)/
   return status.split(boundary).every(part => retryStatus.some(pattern => pattern.test(part)))
 }
 

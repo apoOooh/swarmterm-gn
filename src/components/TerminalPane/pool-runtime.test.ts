@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { collectLeaves, updateLeaf, type LeafNode } from '@/lib/layout-tree'
+import { heldScreen, remoteInput } from '@/lib/remote-input'
 import { poolWaitKey, readPoolWaits, savePoolWait } from '@/lib/pool-wait-storage'
 import type { HandoffDeliveryCallbacks, HandoffDeliveryOptions } from '@/lib/handoff-delivery'
 import { RESET_GRACE_MS } from '@/lib/pool-wait'
@@ -13,7 +14,7 @@ import { usePendingSwitchStore } from '@/store/pending-switch-store'
 import type { AccountPool } from '@/tauri/accounts'
 import type { AgentSessionEvent } from '@/tauri/sessions'
 import type { AgentLimitEvent } from '@/tauri/agent-state'
-import { requestAccountSwitch, requestPoolSwitch, tickAccountSwitches } from './account-switch-runtime'
+import { requestAccountSwitch, requestPoolSwitch, tickAccountSwitches, useAccountSwitchScheduler } from './account-switch-runtime'
 import { startPoolRotationRuntime, tickPoolRotations } from './pool-rotation-runtime'
 import { startPoolWaitRuntime } from './pool-wait-runtime'
 import { useAccountUsageStore } from '@/store/account-usage-store'
@@ -32,15 +33,33 @@ const io = vi.hoisted(() => ({
   session: new Set<(e: AgentSessionEvent) => void>(),
   limit: new Set<(e: AgentLimitEvent) => void>(),
   spawn: 'old', generation: 1, account: 'a', status: 'running',
-  screen: '', draft: false, dialog: false, copying: false,
+  screen: '', draft: false, dialog: false, copying: false as boolean | undefined,
+  write: vi.fn(async (_id: string, _spawn: string, _key: string) => {}),
   copied: undefined as ((t: string, spawn: string, from: string, to: string) => void) | undefined
 }))
-// The dialog that leads to a copy is covered by account-ownership-runtime.test.ts.
-vi.mock('./account-switch-runtime', async original => ({
-  ...await original<typeof import('./account-switch-runtime')>(),
-  sessionCopyPending: () => io.copying,
-  setSessionCopyObserver: (fn: typeof io.copied) => { io.copied = fn }
+// Most rotation tests skip the CLI's dialog grace period. The full handoff
+// uses the real observer, timer and input checks across both generations.
+vi.mock('./account-switch-runtime', async original => {
+  const runtime = await original<typeof import('./account-switch-runtime')>()
+  return {
+    ...runtime,
+    sessionCopyPending: (id: string, at: number) => io.copying ?? runtime.sessionCopyPending(id, at),
+    setSessionCopyObserver: (fn: typeof io.copied) => {
+      io.copied = fn
+      runtime.setSessionCopyObserver(fn)
+    }
+  }
+})
+vi.mock('react', async original => ({
+  ...await original<typeof import('react')>(),
+  useEffect: (mount: () => () => void) => stops.push(mount())
 }))
+vi.mock('@/tauri/terminal', () => ({ writeTerminalChecked: io.write, isTerminalAgentAlive: async () => true }))
+
+function view() {
+  const rows = io.screen.split('\n')
+  return { rows, cursor: 1, cols: 60, plain: (i: number) => rows[i] }
+}
 
 vi.mock('@/lib/terminal-registry', () => ({
   getTerminalSpawnId: () => io.spawn,
@@ -52,17 +71,21 @@ vi.mock('@/lib/terminal-registry', () => ({
   getKeyEventCount: () => 0,
   paneHasPromptDraft: () => io.draft,
   readScreenText: () => io.screen,
-  getRemoteInput: () => ({ input: 'message', composer: { empty: !io.draft } }),
-  getRemoteScreen: () => io.dialog ? { requestedAt: 123 } : {}
+  getRemoteInput: () => io.screen ? remoteInput('claude-code', view()) : { input: 'message', composer: { empty: !io.draft } },
+  getRemoteScreen: () => io.dialog ? { requestedAt: 123 } : { held: heldScreen('claude-code', view()) }
 }))
 vi.mock('@/tauri/sessions', () => ({
   onAgentSession: async (cb: (e: AgentSessionEvent) => void) => {
     io.session.add(cb)
     return () => io.session.delete(cb)
   },
-  transferAgentSession: io.transfer
+  transferAgentSession: io.transfer,
+  matchesClaudeRecipient: async (account: string, recipient: string, identity: string) =>
+    account === 'b' && recipient === "person@example.test (person@example.test's Organization)" && identity === 'b'.repeat(64)
 }))
 vi.mock('@/tauri/agent-state', () => ({
+  onAgentSubagent: async () => () => {},
+  onAgentHook: async () => () => {},
   onAgentLimit: async (cb: (e: AgentLimitEvent) => void) => {
     io.limit.add(cb)
     return () => io.limit.delete(cb)
@@ -472,6 +495,64 @@ describe('pool switch runtime', () => {
     }
   })
 
+  it.each(['startup', 'first message'])('carries interrupted work through both Claude prompts exactly once at %s', async mode => {
+    window.localStorage.setItem('swarmterm.resumeAfterSwitch', 'full')
+    useAgentAccountsStore.setState(s => ({ statuses: { ...s.statuses,
+      'claude-code:b': { state: 'connected', identity: 'b'.repeat(64) } } }))
+    io.copying = undefined
+    io.screen = retry('4:20pm', ' · /usage-credits to continue now\nmcp ✓ | Opus 5.6 (1M context) ctx 220k/1.0M 22%')
+    useAccountSwitchScheduler()
+    fixedLimit()
+    joinAfterLimit()
+    await flush()
+    expect(io.transfer).toHaveBeenCalledOnce()
+    expect(leaf().accountId).toBe('b')
+    const target = "person@example.test (person@example.test's Organization)"
+    const draw = (options: string[], selected: number) =>
+      options.map((o, i) => (i === selected ? '❯ ' : '  ') + o).join('\n')
+    const owner = (at: number) => [
+      'This session belongs to another account', 'Started as    another account',
+      'Logged in as  person@example.test', "              (person@example.test's Organization)",
+      draw(['Exit Claude Code', 'Change login', 'Copy to ' + target + ' and continue'], at),
+      'enter to confirm · esc to exit'
+    ].join('\n')
+    const consent = (at: number) => [
+      'Copy this session to ' + target + '?',
+      "Continuing this conversation in a new account shares its history, including the files that Claude read, with that account. Its organization's admins may be able to read it.",
+      draw(['Continue', 'Go Back'], at), 'enter to confirm · esc to cancel'
+    ].join('\n')
+    const early = mode === 'startup'
+    io.screen = early ? owner(0) : ''
+    agent(early ? 'blocked' : 'idle')
+    await vi.advanceTimersByTimeAsync(800)
+    expect(io.write).not.toHaveBeenCalled()
+    update({ sessionId: 's' })
+    session()
+    if (!early) {
+      // Some CLI versions ask only when the first message is submitted.
+      // The copy carries that message, so a second delivery would repeat it.
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(io.deliver).toHaveBeenCalledOnce()
+      expect(delivery().options.valid!()).toBe(true)
+      io.screen = owner(0)
+      agent('blocked')
+    }
+    for (const frame of [owner(1), owner(2), consent(1), consent(0), '']) {
+      io.write.mockImplementationOnce(async () => { io.screen = frame })
+    }
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(io.write.mock.calls.map(([, spawn, key]) => [spawn, key])).toEqual(
+      ['\x1b[B', '\x1b[B', '\r', '\x1b[A', '\r'].map(key => ['new', key]))
+    expect(io.deliver).toHaveBeenCalledTimes(early ? 0 : 1)
+    update({ sessionId: 'copy' })
+    session('copy')
+    agent('idle')
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(io.deliver).toHaveBeenCalledOnce()
+    expect(io.deliver.mock.calls[0][2]).toContain('cut off by the limit')
+    expect(delivery().options.valid!()).toBe(early)
+  })
+
   it('says so when the pane moves although the agent was never told', async () => {
     start()
     preparing(NOTICE_FALLBACK_MS + 1)
@@ -539,6 +620,161 @@ describe('pool switch runtime', () => {
     requestAccountSwitch(id(), 'a')
     expect(io.log.mock.calls.map(c => c.slice(1))).toEqual([
       ['queued', { hold: 'draft', source: 'user' }], ['dropped', { reason: 'cancelled', source: 'user' }]])
+  })
+
+  const retry = (when: string, extra = '') => [
+    '────────────────', '❯ ', '────────────────',
+    '⚠ Usage limit reached · limit resets ' + when,
+    'Continuing automatically at ' + when + ' · esc', 'to cancel' + extra
+  ].join('\n')
+
+  const reset = NOW + 5 * 3_600_000
+  function fixedLimit() {
+    useAppStore.getState().setPanePool(leaf().id, undefined)
+    rotations().drop(id())
+    start()
+    limit()
+    expect(io.setBlock).toHaveBeenCalledWith('a', reset, loginA)
+    useAccountPoolStore.setState({ blocks: { a: reset } })
+    vi.setSystemTime(NOW + 78_000)
+    expect(current()).toBeUndefined()
+    expect(io.transfer).not.toHaveBeenCalled()
+  }
+
+  function joinAfterLimit() {
+    expect(useAppStore.getState().setPanePool(leaf().id, 'p')).toEqual({ joined: true })
+    // The wrap-up tick creates the rotation entry on membership.
+    rotations().ensure(id(), 'p', leaf().accountId ?? null)
+    tickPoolRotations()
+  }
+
+  it('continues the interrupted fixed pane once on joining a pool, even after the timer disappears', async () => {
+    fixedLimit()
+    joinAfterLimit()
+    await flush()
+    expect(current()).toMatchObject({ trigger: 'hard-limit', phase: 'switching' })
+    expect(leaf().accountId).toBe('b')
+    session()
+    agent('idle')
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(io.deliver).toHaveBeenCalledOnce()
+    expect(io.deliver.mock.calls[0][2]).toContain('Your previous turn was cut off')
+  })
+
+  it.each(['outside', 'different pool', 'ordinary', 'resumed', 'expired', 'fresh'])(
+    'continues a carried provisional join only after its own fixed pane cutoff (%s)', async mode => {
+      useAppStore.getState().setPanePool(leaf().id, undefined)
+      rotations().drop(id())
+      const target = { ...pool, members: ['b'] }
+      useAccountPoolStore.setState({ pools: mode === 'different pool' ? [target, { ...pool, id: 'other' }] : [target] })
+      start()
+      if (mode !== 'ordinary') limit()
+      if (mode === 'different pool') useAccountPoolStore.setState({ blocks: { a: reset } })
+      else expect(io.setBlock).not.toHaveBeenCalled()
+      if (mode === 'expired') vi.setSystemTime(reset + 1)
+      if (mode === 'resumed') {
+        agent('working', NOW + 100)
+        agent('idle', NOW + 200)
+        vi.setSystemTime(NOW + 5_000)
+      }
+      if (mode === 'fresh') {
+        io.transfer.mockResolvedValueOnce(false)
+        noteSessionReported(id(), 'old', 's', true)
+      }
+      const join = useAppStore.getState().setPanePool(leaf().id, 'p')
+      expect(join).toEqual({ joined: true, switchTo: { accountId: 'b' } })
+      if (!join.joined || !join.switchTo) throw new Error('Expected to join on another account')
+      requestAccountSwitch(id(), join.switchTo.accountId, undefined, 'p')
+      await flush()
+      expect(leaf()).toMatchObject({ accountId: 'b', poolId: 'p' })
+      session()
+      agent('idle')
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(io.deliver).toHaveBeenCalledTimes(mode === 'outside' || mode === 'different pool' ? 1 : 0)
+    })
+
+  it.each(['work', 'late event', 'session', 'spawn', 'login', 'expiry', 'cleared block', 'other pane'])(
+    'does not forward a fixed pane cutoff after %s', async reason => {
+      fixedLimit()
+      if (reason === 'work' || reason === 'late event') {
+        agent('working')
+        agent('idle', Date.now() + 100)
+        vi.setSystemTime(Date.now() + 5000)
+        if (reason === 'late event') io.limit.forEach(cb => cb({ terminalId: id(), spawnId: io.spawn, sessionId: 's',
+          atMs: NOW, identity: loginA, window: 'five-hour' }))
+      }
+      if (reason === 'session') update({ sessionId: 'other' })
+      if (reason === 'spawn') io.spawn = 'replacement'
+      if (reason === 'login') useAgentAccountsStore.setState({ statuses: {
+        'claude-code:a': { state: 'connected', identity: 'c'.repeat(64) }
+      } })
+      if (reason === 'expiry') vi.setSystemTime(reset + 1)
+      if (reason === 'cleared block') useAccountPoolStore.setState({ blocks: {} })
+      if (reason === 'other pane') {
+        update({ terminalId: 'sibling' })
+        agent('idle', NOW)
+      }
+      // Another pane can keep the account blocked after our own cutoff ends.
+      useAccountPoolStore.setState({ blocks: { a: reset + 60_000 } })
+      joinAfterLimit()
+      await flush()
+      expect(current()).toMatchObject({ trigger: 'blocked', phase: 'switching' })
+      session(leaf().resumeSessionId)
+      agent('idle')
+      await flush()
+      expect(current()?.phase).toBe('idle')
+      expect(io.deliver).not.toHaveBeenCalled()
+    })
+
+  it.each([
+    ['threshold', retry('1am', ' · /usage-credits to continue now\n⎇ dev | mcp ✓')],
+    ['member', retry('13:30', ' · /usage-credits to continue now')],
+    ['joining', retry('Jan 2, 1am', ' · /usage-credits to continue now')],
+    ['joining', retry('1am')]
+  ])('moves a fixed account past the live Claude retry timer without Esc (%s, case %#)', async (mode, screen) => {
+    io.screen = screen
+    start()
+    if (mode === 'joining') {
+      useAccountPoolStore.setState({ pools: [{ ...pool, members: ['b'] }] })
+      requestAccountSwitch(id(), 'b', undefined, 'p')
+    } else if (mode === 'threshold') {
+      preparing(NOTICE_FALLBACK_MS + 1)
+      tickPoolRotations()
+    } else {
+      useAccountPoolStore.setState({ blocks: { a: NOW + 3_600_000 } })
+      tickPoolRotations()
+    }
+    await flush()
+    expect(usePendingSwitchStore.getState().hold[id()]).toBeUndefined()
+    expect(io.transfer).toHaveBeenCalledOnce()
+    expect(leaf()).toMatchObject({ accountId: 'b', poolId: 'p' })
+    if (mode === 'threshold') {
+      io.screen = ''
+      session()
+      agent('idle', NOW + 100)
+      await flush()
+      expect(io.deliver).toHaveBeenCalledOnce()
+    }
+  })
+
+  it.each(['draft', 'question', 'hook', 'turn', 'change during copy'])('keeps the retry switch queued for a %s', async mode => {
+    start()
+    io.screen = retry('13:30')
+    if (mode === 'draft') io.screen = io.screen.replace('❯ ', '❯ keep me')
+    if (mode === 'question') io.screen += '\nEnter to confirm · Esc to cancel'
+    if (mode === 'hook') io.dialog = true
+    if (mode === 'turn') agent('working')
+    if (mode === 'change during copy') io.transfer.mockImplementationOnce(async () => {
+      io.screen += '\nEnter to confirm · Esc to cancel'
+      return true
+    })
+    useAccountPoolStore.setState({ blocks: { a: NOW + 3_600_000 } })
+    tickPoolRotations()
+    await flush()
+    expect(leaf().accountId).toBe('a')
+    expect(io.transfer).toHaveBeenCalledTimes(mode === 'change during copy' ? 1 : 0)
+    expect(usePendingSwitchStore.getState().hold[id()]).toBe(
+      mode === 'draft' ? 'draft' : mode === 'turn' ? 'agent-working' : 'agent-blocked')
   })
 
   it('never overrides an open dialog after the 15 minute detector timeout', async () => {

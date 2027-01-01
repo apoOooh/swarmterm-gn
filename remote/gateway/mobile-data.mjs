@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { inventory } from './mobile-fixture.mjs'
+import { inventory, pendingChat } from './mobile-fixture.mjs'
 
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 const SMALL = 64 * 1024, LARGE = 192 * 1024
@@ -29,13 +29,14 @@ const picture = (page, type) => page.evaluate((type) =>
   document.createElement('canvas').toDataURL(type).split(',')[1], type)
 
 export function registerData(mobile) {
-  mobile('data keeps the draft and says that a new session has no messages yet', async (f) => {
+  mobile('fresh Codex opens in Chat and keeps the draft as history becomes available', async (f) => {
     const { page } = f
     const pane = f.snapshot.workspaces[0].panes[1]
     f.content = (q, data) => q.text === 'live' ? data
       : { ...data, page: { found: false, absent: true, truncated: false, messages: [] } }
     await page.getByText('Remote access', { exact: true }).click()
-    await page.getByText('12 passed').waitFor()
+    await pendingChat(f, 'p')
+    assert.equal(await page.getByText('12 passed').count(), 0)
     const field = page.getByLabel('Message codex')
     await field.fill('Written before the session had an ID')
     // The PC keeps the generation when it first learns the session ID.

@@ -257,7 +257,10 @@ function answerOwnership(terminalId: string, fromGeneration: number | undefined,
     copying: (spawnId) => copies.set(terminalId, { spawnId, from: sessionId, until: Date.now() + COPY_WAIT_MS }),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     now: Date.now
-  }).then((outcome) => devLog('account-switch.ownership', { terminalId, fromGeneration, ...outcome }))
+  }).then((outcome) => {
+    devLog('account-switch.ownership', { terminalId, fromGeneration, ...outcome })
+    poolLog(terminalId, 'ownership', { ...outcome })
+  })
     .finally(() => {
       if (observingOwner.get(terminalId) === observe) observingOwner.delete(terminalId)
     })
@@ -308,6 +311,9 @@ function settle(p: PendingSwitch, outcome: SwitchOutcome): void {
   switch (outcome.kind) {
     case 'switched':
       store.drop(p.terminalId)
+      // Joining on another account is a user pick. Give the pool the
+      // same pre-respawn edge for a carried, interrupted conversation.
+      if (p.joinPoolId && !outcome.fresh) poolObserver?.(p, outcome)
       return
     case 'held':
       store.setHold(p.terminalId, outcome.hold)

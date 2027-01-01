@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { history, inventory } from './mobile-fixture.mjs'
+import { history, inventory, pendingChat } from './mobile-fixture.mjs'
 
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 const item = (page, text) => page.getByText(text, { exact: true })
@@ -261,7 +261,7 @@ export function registerNavigation(mobile) {
     if (process.env.REMOTE_DRAWER_SCREEN) await page.screenshot({ path: process.env.REMOTE_DRAWER_SCREEN })
     await panel.getByRole('searchbox').fill('Other')
     await item(panel, 'Other pane').tap()
-    await item(page, '12 passed').waitFor()
+    await pendingChat(f, 'other')
     await panel.waitFor({ state: 'detached' })
     assert.equal(await field(page).inputValue(), '')
     await switcher(page).tap()
@@ -317,11 +317,11 @@ export function registerNavigation(mobile) {
     await answer(page).waitFor()
     await switcher(page).tap()
     await item(drawer(page), 'Other pane').tap()
-    await item(page, '12 passed').waitFor()
+    await pendingChat(f, 'other')
     await page.goBack()
     await answer(page).waitFor()
     await page.goForward()
-    await item(page, '12 passed').waitFor()
+    await pendingChat(f, 'other')
     assert.ok(f.requests.every(q => q.op === 'watch'))
   })
 

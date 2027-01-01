@@ -12,6 +12,7 @@ const io = vi.hoisted(() => ({
   screen: undefined as string | undefined,
   onSession: undefined as ((e: AgentSessionEvent) => void) | undefined,
   stop: undefined as (() => void) | undefined,
+  log: vi.fn(),
   match: vi.fn(async () => true),
   write: vi.fn(async () => {})
 }))
@@ -41,6 +42,7 @@ vi.mock('@/tauri/sessions', () => ({
   matchesClaudeRecipient: io.match, transferAgentSession: vi.fn()
 }))
 vi.mock('@/tauri/terminal', () => ({ writeTerminalChecked: io.write, isTerminalAgentAlive: async () => true }))
+vi.mock('@/tauri/diagnostics', () => ({ poolLog: io.log }))
 vi.mock('@/tauri/agent-state', () => ({ onAgentSubagent: async () => () => {}, onAgentHook: async () => () => {} }))
 
 const carried = '11111111-2222-4333-8444-555555555555'
@@ -97,6 +99,9 @@ it.each(['verified', 'missing', 'old spawn', 'wrong session', 'no pin', 'relogin
     } else expect(io.match).not.toHaveBeenCalled()
     if (mode === 'verified') expect(io.write).toHaveBeenCalledWith(terminalId, 'spawn-2', '\x1b[B')
     else expect(io.write).not.toHaveBeenCalled()
+    if (mode === 'relogin') expect(io.log).toHaveBeenCalledExactlyOnceWith(terminalId, 'ownership', {
+      kind: 'stopped', reason: 'dialog-changed', keys: 0, seen: true
+    })
   }
 )
 
@@ -106,6 +111,36 @@ const ownership = (cursor: number) => [
   'Logged in as  b@example.test (Org)', ...['Exit Claude Code', 'Change login', 'Copy to b@example.test (Org) and continue']
     .map((text, i) => (i === cursor ? '❯ ' : '  ') + text), 'enter to confirm · esc to exit'
 ].join('\n')
+
+it('answers a wrapped pool copy and consent after the hook catches up, logging only the result', async () => {
+  const { terminalId, id } = current()
+  const dialog = (cursor: number) => ownership(cursor)
+    .replace('Logged in as  b@example.test (Org)', 'Logged in as  b@example.test\n    (Org)')
+    .replace('Copy to b@example.test', 'Copy to b@exam\n    ple.test')
+  const consent = (yes: boolean) => [
+    'Copy this session to', 'b@example.test (Org)?',
+    "Continuing this conversation in a new account shares its history, including the files that Claude read, with that account. Its organization's admins may be able to read it.",
+    yes ? '❯ Continue' : '  Continue', yes ? '  Go Back' : '❯ Go Back',
+    'enter to confirm · esc to cancel'
+  ].join('\n')
+  io.screen = dialog(0)
+  const frames = [dialog(1), dialog(2), consent(false), consent(true), '❯ ']
+  io.write.mockImplementation(async () => { io.screen = frames.shift() })
+  accountSwitchDeps.apply({
+    terminalId, leafId: id, agentId: 'claude-code', generation: 1, source: 'pool', sessionId: carried,
+    from: undefined, to: 'b', queuedAt: Date.now(), binding: { toIdentity: 'approved-b' }
+  }, true)
+  useTerminalTypingStore.getState().clearTyping(terminalId, 'respawn')
+  io.generation = 2
+  await vi.advanceTimersByTimeAsync(1_200)
+  expect(io.write).not.toHaveBeenCalled()
+  useAppStore.getState().recordPaneSession(terminalId, 'claude-code', carried)
+  observe('spawn-2')
+  await vi.advanceTimersByTimeAsync(3_000)
+  expect(io.write.mock.calls).toEqual(['\x1b[B', '\x1b[B', '\r', '\x1b[A', '\r'].map(key => [terminalId, 'spawn-2', key]))
+  expect(io.match.mock.calls).toEqual(Array(5).fill(['b', 'b@example.test (Org)', 'approved-b']))
+  expect(io.log).toHaveBeenCalledExactlyOnceWith(terminalId, 'ownership', { kind: 'answered', keys: 5, consent: true })
+})
 
 it.each(['copy', 'other process', 'too late', 'no answer'])('links a copied session only to its own answered dialog (%s)', async mode => {
   const copied = vi.fn()

@@ -30,6 +30,15 @@ export function history(text, key, older) {
   return { page: { found: true, older, messages: [{ role: 'assistant', text, key }] } }
 }
 
+// Pending Chat renders before the PC receives its live watch for question forms.
+export async function pendingChat(f, paneId) {
+  await f.page.getByText(/Chat history is not available yet/).waitFor()
+  await f.untilRequest(rows => {
+    const watch = rows.findLast(q => q.op === 'watch')
+    return watch?.paneId === paneId && watch.text === 'live' && watch.forms
+  })
+}
+
 function content(q) {
   const target = q.workspaceId + '/' + q.paneId
   const chat = history('All tests passed.', '2', '1')

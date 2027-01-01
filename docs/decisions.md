@@ -3,6 +3,22 @@
 Decisions made by the maintainer that every contributor follows. Newest
 first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
+## 2027-01-01
+
+- **Open new Remote sessions in Chat** (user). A new Codex or Claude Code
+  pane opens in Chat even before its first transcript arrives. Keep Live
+  output available on demand and respect the reader's choice as history loads.
+- **Automate the handoff from a limited account to a pool** (user).
+  Recognize Claude Code's limit screen so a switch can proceed without a
+  manual Esc. Follow the CLI's copy and confirmation steps for the verified
+  destination. Keep the manual setting and stop for an unrelated question,
+  a draft or an unverified recipient. Never buy credits or save consent for
+  future conversations.
+- **Keep the switch independent of the phone layout** (user). Use the
+  live desktop session and verify the same choices across line wraps and
+  resizes. Remember which fixed pane had its turn cut short so only that
+  conversation gets a continuation when it joins the pool.
+
 ## 2026-12-31
 
 - **A pool never moves a pane in silence** (user). When the wrap-up request

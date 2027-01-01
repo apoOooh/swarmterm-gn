@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+- Remote opens new Claude Code and Codex sessions in Chat even before the
+  first message. You can still select Live output at any time.
+- Switching to a Claude Code pool recognizes more usage-limit countdowns,
+  so you can leave a limited account without pressing Esc in Live output.
+- Claude Code can finish a verified session copy when account details wrap
+  or the copy prompt appears before the resumed session reports its ID.
+  Joining a pool after a limit keeps track of the interrupted turn.
+
 ## [1.37.11] - 2026-12-31
 
 Changes since the last published release, 1.37.9, including local build 1.37.10.

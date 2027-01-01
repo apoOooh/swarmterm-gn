@@ -53,7 +53,6 @@ export function registerCli(mobile) {
         return q.op === 'command.list' ? { catalog } : {}
       }
       await page.getByText('Remote access', { exact: true }).tap()
-      await button(page, 'Back to chat').tap()
       const empty = page.getByText(/Chat history is not available yet/)
       await empty.waitFor()
       await button(page, 'More session actions').tap()
