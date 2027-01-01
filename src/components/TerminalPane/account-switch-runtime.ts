@@ -24,7 +24,7 @@ import { useAgentStateStore } from '@/store/agent-state-store'
 import { selectFocusedTerminalId, useAppStore } from '@/store/app-store'
 import { useNotificationCenterStore } from '@/store/notification-center-store'
 import { accountUsageKey } from '@/lib/account-usage'
-import { useAgentAccountsStore } from '@/store/agent-accounts-store'
+import { refreshClaudeEventLogin, useAgentAccountsStore } from '@/store/agent-accounts-store'
 import { useAccountPoolStore } from '@/store/account-pool-store'
 import { usePendingSwitchStore } from '@/store/pending-switch-store'
 import { useSubagentStore } from '@/store/subagent-store'
@@ -333,7 +333,7 @@ function abandonJoin(p: PendingSwitch): void {
     useAppStore.getState().setPanePool(p.leafId, undefined)
 }
 
-function settle(p: PendingSwitch, outcome: SwitchOutcome): void {
+function settle(p: PendingSwitch, outcome: SwitchOutcome, protectWork = false): void {
   const store = usePendingSwitchStore.getState()
   // A pick during the copy replaced or cancelled this switch: its outcome is stale.
   if (store.byId[p.terminalId] !== p) return
@@ -341,8 +341,9 @@ function settle(p: PendingSwitch, outcome: SwitchOutcome): void {
   if (outcome.kind === 'held') {
     // Replace the object on a job change so stale desktop clicks and
     // phone revisions cannot approve a different set of commands.
-    if (p.backgroundRevision !== outcome.backgroundRevision || p.backgroundApproval) {
-      store.queue({ ...p, backgroundRevision: outcome.backgroundRevision, backgroundApproval: undefined }, outcome.hold)
+    if (p.backgroundRevision !== outcome.backgroundRevision || p.backgroundApproval || (protectWork && !p.backgroundRequired)) {
+      store.queue({ ...p, backgroundRequired: p.backgroundRequired || protectWork || !!outcome.backgroundRevision,
+        backgroundRevision: outcome.backgroundRevision, backgroundApproval: undefined }, outcome.hold)
     } else store.setHold(p.terminalId, outcome.hold)
     if (p.source === 'pool') poolObserver?.(p, outcome)
     return
@@ -402,10 +403,32 @@ async function attempt(p: PendingSwitch): Promise<void> {
   if (running.has(p.terminalId)) return
   running.add(p.terminalId)
   try {
-    const outcome = await runSwitch(p, accountSwitchDeps)
-    if (accountSwitchDeps.current(p)) {
-      settle(p, outcome)
-      return
+    const protectWork = !!accountSwitchDeps.interrupted?.(p)
+    if (p.source === 'user' && !p.remote && p.agentId === 'claude-code' && p.binding &&
+        (!p.binding.fromIdentity || (!p.binding.toIdentity && readResumeAfterSwitch(window.localStorage) === 'full'))) {
+      // Share the local read with a concurrent limit event. Bind both
+      // profiles before copying and never retarget an existing pin.
+      const source = !p.binding.fromIdentity
+      const profile = source ? p.from : p.to
+      await refreshClaudeEventLogin(profile)
+      // Let a limit waiting on the same read register its cutoff first,
+      // including when the desktop selection initiated the read.
+      await Promise.resolve()
+      if (accountSwitchDeps.current(p)) {
+        const login = useAgentAccountsStore.getState().statuses[accountUsageKey(p.agentId, profile)]
+        if (!accountSwitchDeps.bindingValid?.(p) || login?.state !== 'connected' || !login.identity) {
+          settle(p, { kind: 'failed', error: 'Could not verify the login. Check the account and try again.' })
+          return
+        }
+        usePendingSwitchStore.getState().queue({ ...p, backgroundRequired: p.backgroundRequired || protectWork,
+          binding: { ...p.binding, [source ? 'fromIdentity' : 'toIdentity']: login.identity } }, 'settling')
+      }
+    } else {
+      const outcome = await runSwitch(p, accountSwitchDeps)
+      if (accountSwitchDeps.current(p)) {
+        settle(p, outcome, protectWork || !!accountSwitchDeps.interrupted?.(p))
+        return
+      }
     }
   } finally {
     running.delete(p.terminalId)
@@ -632,8 +655,11 @@ export function useAccountSwitchScheduler(): void {
     // Only a different session ends the old one's subagents (subagent-store).
     const unlistenSession = onAgentSession((e) => {
       if (e.spawnId === getTerminalSpawnId(e.terminalId) && getTerminalStatus(e.terminalId).kind === 'running') {
-        if (e.agentId === 'claude-code') observingOwner.get(e.terminalId)?.(e.spawnId, e.sessionId)
+        if (e.fresh) observingOwner.delete(e.terminalId)
+        else if (e.agentId === 'claude-code') observingOwner.get(e.terminalId)?.(e.spawnId, e.sessionId)
         noteSessionReported(e.terminalId, e.spawnId, e.sessionId, e.agentId === 'claude-code' && e.fresh === true)
+        if (e.fresh) copies.delete(e.terminalId)
+        if (e.fresh || e.prompt) recovery.interrupt(e.terminalId)
         const from = noteSessionCopy(e.terminalId, e.spawnId, e.sessionId)
         if (e.agentId === 'claude-code') recovery.session(e.terminalId, e.spawnId, e.sessionId, from)
         useSubagentStore.getState().noteSession(e.terminalId, e.sessionId)

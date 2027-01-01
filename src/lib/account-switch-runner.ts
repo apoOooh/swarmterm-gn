@@ -69,7 +69,8 @@ export type SwitchOutcome =
   | { kind: 'stale' }
 
 function needsProbe(p: PendingSwitch, deps: SwitchDeps) {
-  return p.source === 'pool' || p.joinPoolId !== undefined || !!p.backgroundRevision || !!deps.interrupted?.(p)
+  return p.source === 'pool' || p.joinPoolId !== undefined || !!p.backgroundRequired ||
+    !!p.backgroundRevision || !!deps.interrupted?.(p)
 }
 
 function gate(p: PendingSwitch, deps: SwitchDeps): SwitchOutcome | null {
