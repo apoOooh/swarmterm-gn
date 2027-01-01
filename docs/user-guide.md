@@ -851,8 +851,15 @@ A profile pointing to the Default folder cannot be a separate pool member. Use *
 **What happens near the limit.**
 
 1. **Preparing** (amber): Swarmterm asks the agent once to wrap up and write a short handoff note for the next session into the handoffs folder named in that notice. Nothing is interrupted; the agent finishes its turn. The request needs a tool call of the agent or an empty input box. If neither comes within 3 minutes, for example because of unsent text in the box, the pane still moves once it is idle, and a notification says that the agent could not be told.
-2. **Waiting for idle** (amber). The switch waits for the current turn, questions, subagents and drafts. The chip explains what is holding it. When a hard limit has stopped work, subagents on the blocked account count as ended. After 15 minutes a stale agent state can clear only when the live composer is visibly empty. A draft, queue, open dialog, typing or hidden pane still holds the switch.
+2. **Waiting for idle** (amber). The switch waits for the current turn, questions, subagents and drafts. The chip explains what is holding it. If you join a pool while Claude Code shows a recognized automatic retry countdown, you can leave the timer alone. An idle pane with an empty composer can switch without pressing Esc. When a hard limit has stopped work, subagents on the blocked account count as ended. After 15 minutes a stale agent state can clear only when the live composer is visibly empty. A draft, queue, open dialog, typing or hidden pane still holds the switch.
 3. **Switching** (blue). Swarmterm checks the destination again before publishing the copy, restarts the agent and waits for the expected conversation to resume. A missing transcript or conflicting copy stops the switch. A wrap-up request does not guarantee that the agent saved notes. If continuation cannot be confirmed, check the pane before sending another prompt.
+
+If a fixed account hits its limit and you then join a pool, Swarmterm
+remembers which conversation was interrupted while the app stays open.
+In full-conversation
+mode it can answer the verified copy prompts on the PC while your phone stays
+in Chat. It asks Claude to continue once. Other idle conversations on the
+same account stay idle.
 
 If no other account is free, the pane can continue working until it hits a hard limit. **Wait for the reset and continue** schedules a check at reset, including after sleep or a verified restart. After Swarmterm restarts, a surviving pane stays in its pool. Swarmterm reads which conversation it has open from Claude Code's own live record, usually within seconds. Until that is known it withholds automatic continuation and account changes. If your Claude Code version keeps no such record, send a message in the pane. **Notify me only** leaves the next step to you. Claude Code has its own automatic continuation setting. A native retry countdown or a new turn can take over, so Swarmterm avoids sending a duplicate. It leaves usage-credit purchases and the CLI's automatic continuation preferences to you.
 
@@ -1098,7 +1105,9 @@ appears when the PC cannot find a suitable name.
 - Navigation records expire when you reload. If a session was replaced,
   choose it again from the workspace list. Remote keeps recent reading
   positions in memory and checks that the original pane still exists.
-- **Chat** shows recorded Claude Code or Codex messages when available.
+- New Claude Code and Codex sessions open in **Chat**. You can send your
+  first message before history appears. If you choose **Live output**,
+  the arrival of history leaves that view open.
   Scroll up to load more or tap **Earlier messages**. The phone reads pages
   of up to 60 messages from the transcript. A message shows up to 20,000
   characters. An oversized record can leave a gap. Keep scrolling to see

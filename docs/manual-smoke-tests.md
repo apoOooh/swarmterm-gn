@@ -984,6 +984,18 @@ start it again after every change; remove the key at the end:
   Keep an alert from the other PC and a test alert visible. Disconnect
   during a check and confirm that a late reply closes nothing.
 
+- [ ] Start fresh Codex and Claude Code sessions from Remote. Before the
+  first turn, check that Chat opens and the composer is available. Switch to
+  Live output, let history arrive and verify the view stays put. Back should
+  return to Chat.
+- [ ] With test profiles, join a pool from a Claude Code pane showing a
+  scheduled usage-limit retry. Verify that the switch and both verified
+  copy prompts complete without pressing Esc or Enter. Check the destination
+  and conversation. Check that the interrupted work continues once. Repeat
+  with a pool that excludes the original account and a pane narrow enough
+  to wrap the login. Try again with a draft, a different question and an
+  unexpected recipient. Each must still require user attention.
+
 - [ ] In paired Claude Code and Codex chats, compare account labels,
   5h and 7d usage, reset times and sample ages with the PC. Check a
   missing reading, cancel a confirmation, then queue a busy switch.
