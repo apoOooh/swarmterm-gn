@@ -60,7 +60,7 @@ function matchesWrapped(text: string, expected: string): boolean {
 // space from the middle of a login.
 function unwrapTarget(text: string): string {
   const org = text.search(/[ \n]\(/)
-  if (org === -1) return text.replaceAll('\n', ' ')
+  if (org === -1) return text.replaceAll('\n', text.includes('@') ? '' : ' ')
   const email = text.slice(0, org).replaceAll('\n', '')
   // A personal organization's name can repeat the long email. Only
   // reconstruct that word when it equals the login character for character.

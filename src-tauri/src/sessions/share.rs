@@ -250,7 +250,9 @@ pub fn matches_recipient(path: &Path, dir: &Path, expected: &str, target: &str) 
         && !email_address.contains(char::is_whitespace)
         && !organization_name.trim().is_empty()
         && !target.contains(char::is_control)
-        && target == format!("{email_address} ({organization_name})")
+        // The CLI can omit the organization. The pinned identity above
+        // still checks both UUIDs even when only the login is visible.
+        && (target == email_address || target == format!("{email_address} ({organization_name})"))
 }
 
 /// Renderer-local confirmation snapshot. A null side means the process
@@ -1030,10 +1032,14 @@ mod tests {
         configure("11111111-2222-4333-8444-555555555555");
         let expected = identity();
         assert!(matches(&expected, target));
+        assert!(matches(&expected, "a@example.test"));
+        assert!(!matches(&expected, "b@example.test"));
+        assert!(!matches(&expected, "a@example.test "));
         assert!(!matches(&expected, "a@example.test (Other)"));
         assert!(!matches(&expected, "b@example.test (Test Org)"));
         configure("22222222-2222-4333-8444-555555555555");
         assert!(!matches(&expected, target));
+        assert!(!matches(&expected, "a@example.test"));
         assert!(matches(&identity(), target));
     }
 

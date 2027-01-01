@@ -99,9 +99,9 @@ function wrap(row: string, width: number): string {
   return [...lines, row].join('\r\n  ')
 }
 
-it('recognizes the same verified login and warning across pane widths and line breaks', () => {
+it.each([true, false])('recognizes a verified login and warning across widths with organization %s', withOrg => {
   const email = 'worker@example.test'
-  const target = `${email} (${email}'s Organization)`
+  const target = withOrg ? `${email} (${email}'s Organization)` : email
   const warning = consent(0).split('\n').slice(3, 6).map(r => r.trim()).join(' ')
   for (let width = 20; width <= 140; width++) {
     const render = (rows: string[]) => rows.map(row => '  ' + wrap(row, width - 2)).join('\r\n\r\n')

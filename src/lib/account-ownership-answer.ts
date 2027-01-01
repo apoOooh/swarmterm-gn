@@ -142,6 +142,15 @@ export async function answerOwnershipDialog(
           recipient = dialog.target
           variant = dialog.variant
         }
+        // The confirmation may add or omit the organization. Allow one
+        // change of presentation at the step boundary only. The native
+        // check below verifies the new label against the same pinned UUIDs.
+        if (step === 1 && lastSelection === undefined && recipient !== dialog.target) {
+          const [short, full] = recipient.length < dialog.target.length ? [recipient, dialog.target] : [dialog.target, recipient]
+          if (/^[^\s()]+@[^\s()]+$/.test(short) && full.startsWith(short + ' (') && full.endsWith(')')) {
+            recipient = dialog.target
+          }
+        }
         if (recipient !== dialog.target || shownRev === undefined || (step === 0 && variant !== dialog.variant)) {
           return { kind: 'stopped', reason: 'dialog-changed', keys, seen: true }
         }
