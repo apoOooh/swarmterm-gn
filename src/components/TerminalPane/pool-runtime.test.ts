@@ -772,6 +772,18 @@ describe('pool switch runtime', () => {
     tickPoolRotations()
   }
 
+  it.each([true, false])('joins near reset without moving and continues only its own cutoff (own %s)', async own => {
+    fixedLimit()
+    vi.setSystemTime(reset - 60_000)
+    if (!own) update({ sessionId: 'other' })
+    joinAfterLimit()
+    expect(current()).toMatchObject({ phase: 'waiting-reset', trigger: own ? 'hard-limit' : 'blocked' })
+    vi.setSystemTime(reset + RESET_GRACE_MS)
+    await wake()
+    expect(io.transfer).not.toHaveBeenCalled()
+    expect(io.deliver).toHaveBeenCalledTimes(own ? 1 : 0)
+  })
+
   it('continues the interrupted fixed pane once on joining a pool, even after the timer disappears', async () => {
     fixedLimit()
     joinAfterLimit()
@@ -839,7 +851,7 @@ describe('pool switch runtime', () => {
         agent('idle', NOW)
       }
       // Another pane can keep the account blocked after our own cutoff ends.
-      useAccountPoolStore.setState({ blocks: { a: reset + 60_000 } })
+      useAccountPoolStore.setState({ blocks: { a: reset + 3_600_000 } })
       joinAfterLimit()
       await flush()
       expect(current()).toMatchObject({ trigger: 'blocked', phase: 'switching' })
