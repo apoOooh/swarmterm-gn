@@ -1,5 +1,8 @@
 import { create } from 'zustand'
-import { classifyInput } from '@/lib/terminal-typing'
+import { classifyInput, isBracketedPaste } from '@/lib/terminal-typing'
+
+type TerminalInputSource = 'terminal' | 'broadcast' | 'paste'
+export type AutomationInputSource = TerminalInputSource | 'keydown' | 'composition' | 'phone-menu' | 'draft' | 'clear' | 'unknown-report' | 'unknown'
 
 /**
  * Per-terminal "the user is typing here" signal, keyed by terminalId. Runtime
@@ -40,11 +43,11 @@ export interface TerminalTypingStore {
    */
   inputRev: Record<string, number>
   /** `keyboardEnter`: this payload is the `\r` of a plain Enter keydown. */
-  noteInput: (terminalId: string, data: string, keyboardEnter?: boolean) => void
+  noteInput: (terminalId: string, data: string, keyboardEnter?: boolean, source?: TerminalInputSource) => void
   /** "Done typing here" — used by the Deliver-now buttons, by pane disposal,
    *  and by `noteInput` itself on a submit, all of which want the same thing:
    *  drop this terminal's entries (and move its revision on). */
-  clearTyping: (terminalId: string, reason?: 'respawn') => void
+  clearTyping: (terminalId: string, reason?: 'respawn' | TerminalInputSource) => void
   /** Voice dictation wrote a draft into this pane: it now holds the user's
    *  unsubmitted line, exactly as if typed. Returns the `lastKeyAt` stamp so
    *  the delayed Enter can tell whether the user touched the line since. */
@@ -57,16 +60,23 @@ export interface TerminalTypingStore {
 /** Monotonic across all panes and the whole process. */
 let revCounter = 0
 
-// An ownership watch spans one deliberate restart. Preserve the revision
-// just before that clear so a real input on either side remains visible.
-const restarts = new Map<string, { before: number; after: number }>()
+// A planned restart clears drafts without cancelling its own automation.
+// Phone menu keys need the opposite: cancel automation but leave the
+// phone's menu and draft tokens intact. Record no text or individual keys.
+const automation = new Map<string, { revision: number; source: AutomationInputSource }>()
+
+export function noteAutomationInput(id: string, source: AutomationInputSource): void {
+  automation.set(id, { revision: ++revCounter, source })
+}
+
+export function automationInputSource(id: string): AutomationInputSource {
+  return automation.get(id)?.source ?? 'unknown'
+}
 
 /** Both values increase throughout a pane's lifetime. Keydowns cover a
  * shortcut with no bytes. Input revisions cover IME, paste and broadcast. */
 export function automationInputRevision(id: string, keyEvents: number): number {
-  const rev = useTerminalTypingStore.getState().inputRev[id] ?? 0
-  const restart = restarts.get(id)
-  return keyEvents + (restart?.after === rev ? restart.before : rev)
+  return keyEvents + (automation.get(id)?.revision ?? 0)
 }
 
 export const useTerminalTypingStore = create<TerminalTypingStore>((set, get) => ({
@@ -75,7 +85,7 @@ export const useTerminalTypingStore = create<TerminalTypingStore>((set, get) => 
   submitAnchor: {},
   inputRev: {},
 
-  noteInput: (terminalId, data, keyboardEnter = false) => {
+  noteInput: (terminalId, data, keyboardEnter = false, source = isBracketedPaste(data) ? 'paste' : 'terminal') => {
     const kind = classifyInput(data)
     if (kind === 'submit') {
       // "The line is done, nothing pending in this pane" is exactly what
@@ -87,13 +97,14 @@ export const useTerminalTypingStore = create<TerminalTypingStore>((set, get) => 
       // the line it was guarding no longer exists. clearTyping also moves the
       // revision on and drops an older anchor: a new submit ends an attempt
       // that was riding on the previous one.
-      get().clearTyping(terminalId)
+      get().clearTyping(terminalId, source)
       if (keyboardEnter && data === '\r') {
         const rev = get().inputRev[terminalId] ?? 0
         set((s) => ({ submitAnchor: { ...s.submitAnchor, [terminalId]: { at: Date.now(), rev } } }))
       }
       return
     }
+    noteAutomationInput(terminalId, source)
     set((s) => {
       const lastKeyAt = { ...s.lastKeyAt, [terminalId]: Date.now() }
       const inputRev = { ...s.inputRev, [terminalId]: ++revCounter }
@@ -105,6 +116,7 @@ export const useTerminalTypingStore = create<TerminalTypingStore>((set, get) => 
   },
 
   markDraft: (terminalId, nowMs) => {
+    noteAutomationInput(terminalId, 'draft')
     set((s) => ({
       lastKeyAt: { ...s.lastKeyAt, [terminalId]: nowMs },
       dirty: { ...s.dirty, [terminalId]: true }
@@ -139,8 +151,7 @@ export const useTerminalTypingStore = create<TerminalTypingStore>((set, get) => 
         return next
       }
       const after = ++revCounter
-      if (reason === 'respawn') restarts.set(terminalId, { before: automationInputRevision(terminalId, 0), after })
-      else restarts.delete(terminalId)
+      if (reason !== 'respawn') noteAutomationInput(terminalId, reason ?? 'clear')
       return {
         dirty: without(s.dirty),
         lastKeyAt: without(s.lastKeyAt),

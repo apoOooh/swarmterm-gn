@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { automationInputRevision, useTerminalTypingStore } from './terminal-typing-store'
+import { automationInputRevision, automationInputSource, noteAutomationInput, useTerminalTypingStore } from './terminal-typing-store'
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -72,6 +72,30 @@ describe('noteInput', () => {
 })
 
 describe('automationInputRevision', () => {
+  it('tracks automation interference across resets independently of the phone menu revision', () => {
+    const s = useTerminalTypingStore.getState()
+    const rev = () => automationInputRevision('guarded', 0)
+    const old = rev()
+    noteAutomationInput('guarded', 'phone-menu')
+    expect(rev()).toBeGreaterThan(old)
+    expect(useTerminalTypingStore.getState().inputRev.guarded).toBeUndefined()
+    const phone = rev()
+    s.clearTyping('guarded', 'respawn')
+    expect(rev()).toBe(phone)
+    expect(automationInputSource('guarded')).toBe('phone-menu')
+    s.noteInput('guarded', '\r', true, 'broadcast')
+    expect(rev()).toBeGreaterThan(phone)
+    expect(automationInputSource('guarded')).toBe('broadcast')
+    s.noteInput('guarded', '\x1b[200~text\x1b[201~')
+    expect(automationInputSource('guarded')).toBe('paste')
+    const pasted = rev()
+    s.markDraft('guarded', Date.now())
+    expect(rev()).toBeGreaterThan(pasted)
+    expect(automationInputSource('guarded')).toBe('draft')
+    s.clearTyping('guarded')
+    expect(automationInputSource('guarded')).toBe('clear')
+  })
+
   it('ignores a planned restart but observes input on either side, with or without a keydown', () => {
     const s = useTerminalTypingStore.getState()
     const rev = (keys = 0) => automationInputRevision('pane', keys)
