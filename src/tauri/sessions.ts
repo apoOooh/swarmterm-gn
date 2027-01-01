@@ -41,6 +41,14 @@ export function verifyResumeSession(
   return invoke('verify_resume_session', { folder, agentId, sessionId, accountId, revision, remote })
 }
 
+/** Reopen a transferred transcript under its new profile and compare all
+ *  bytes with the original fully verified catalog entry. */
+export function verifyResumeCopy(
+  folder: string, agentId: string, sessionId: string, accountId: string | undefined, historyId: string, remote = true,
+): Promise<boolean> {
+  return invoke('verify_resume_session', { folder, agentId, sessionId, accountId, historyId, remote })
+}
+
 /** `fresh`: Claude started a new conversation (start, `/clear`): no turn yet. */
 export interface AgentSessionEvent { terminalId: string; spawnId: string; agentId: string; sessionId: string; atMs: number; fresh?: boolean }
 export const onAgentSession = (handler: (e: AgentSessionEvent) => void): Promise<UnlistenFn> =>
