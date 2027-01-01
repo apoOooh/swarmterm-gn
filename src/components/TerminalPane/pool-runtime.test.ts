@@ -624,7 +624,8 @@ describe('pool switch runtime', () => {
     }
   })
 
-  it.each(['startup', 'first message', 'fixed startup', 'fixed first message', 'fixed missing copy startup'])('carries interrupted work through both Claude prompts exactly once at %s', async mode => {
+  it.each(['startup', 'first message', 'fixed startup', 'fixed first message', 'fixed missing copy startup',
+    'fixed uncached startup', 'fixed fresh startup'])('carries interrupted work through both Claude prompts exactly once at %s', async mode => {
     const fixed = mode.startsWith('fixed')
     window.localStorage.setItem('swarmterm.resumeAfterSwitch', 'full')
     useAgentAccountsStore.setState(s => ({ statuses: { ...s.statuses,
@@ -633,7 +634,17 @@ describe('pool switch runtime', () => {
     io.screen = retry('4:20pm', ' · /usage-credits to continue now\nmcp ✓ | Opus 5.6 (1M context) ctx 220k/1.0M 22%')
     useAccountSwitchScheduler()
     fixedLimit()
-    if (fixed) requestAccountSwitch(id(), 'b')
+    if (mode.includes('uncached')) {
+      useAgentAccountsStore.setState({ statuses: { 'claude-code:a': { state: 'connected', identity: loginA } } })
+      const read = vi.spyOn(useAgentAccountsStore.getState(), 'refreshStatus').mockImplementation(async () => {
+        const login = { state: 'connected' as const, identity: 'b'.repeat(64) }
+        useAgentAccountsStore.setState(s => ({ statuses: { ...s.statuses, 'claude-code:b': login } }))
+        return login
+      })
+      requestAccountSwitch(id(), 'b')
+      expect(read).toHaveBeenCalledWith('claude-code', 'b', false)
+      read.mockRestore()
+    } else if (fixed) requestAccountSwitch(id(), 'b')
     else joinAfterLimit()
     await flush()
     expect(io.transfer).toHaveBeenCalledOnce()
@@ -684,6 +695,14 @@ describe('pool switch runtime', () => {
       return
     }
     update({ sessionId: 'copy' })
+    if (mode.includes('fresh')) {
+      io.session.forEach(cb => cb({ terminalId: id(), agentId: 'claude-code', sessionId: 'copy',
+        spawnId: io.spawn, fresh: true, atMs: Date.now() }))
+      agent('idle')
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(io.deliver).not.toHaveBeenCalled()
+      return
+    }
     session('copy')
     agent('idle')
     await vi.advanceTimersByTimeAsync(10_000)
@@ -814,28 +833,57 @@ describe('pool switch runtime', () => {
     expect(io.transfer).not.toHaveBeenCalled()
   })
 
-  it('reads a missing fixed login locally without any usage sample or pool', async () => {
+  it.each([true, false])('reads a missing fixed login locally without any usage sample or pool (pick during read %s)', async during => {
     useAppStore.getState().setPanePool(leaf().id, undefined)
     useAccountPoolStore.setState({ pools: [] })
     useAgentAccountsStore.setState({ statuses: {} })
     const read = vi.spyOn(useAgentAccountsStore.getState(), 'refreshStatus').mockImplementation(async () => {
+      await Promise.resolve()
       useAgentAccountsStore.setState({ statuses: { 'claude-code:a': { state: 'connected', identity: loginA } } })
       return useAgentAccountsStore.getState().statuses['claude-code:a']
     })
     try {
       start()
       limit()
+      io.screen = retry('9:50pm', '\n⏵⏵ auto mode on · 4 background tasks · ← 5 agents · ↓ to manage')
+      if (during) requestAccountSwitch(id(), 'b')
       await vi.advanceTimersByTimeAsync(6000)
       expect(read).toHaveBeenCalledWith('claude-code', 'a', false)
+      expect(read).toHaveBeenCalledOnce()
+      if (!during) requestAccountSwitch(id(), 'b')
+      await flush()
+      expect(usePendingSwitchStore.getState().hold[id()]).toBe('background')
       io.screen = retry('9:50pm')
       agent('working')
-      requestAccountSwitch(id(), 'b')
+      tickAccountSwitches()
       await flush()
       expect(leaf().accountId).toBe('b')
     } finally { read.mockRestore() }
   })
 
-  it.each(['ask', 'new login', 'new turn', 'unrelated session', 'ordinary', 'cancel replacement'])('skips fixed continuation on %s', async reason => {
+  it('keeps probing the same build through a new turn even after the cutoff clears', async () => {
+    const jobs = vi.spyOn(terminal, 'terminalBackgroundWork').mockResolvedValue('build')
+    try {
+      useAccountSwitchScheduler()
+      fixedLimit()
+      requestAccountSwitch(id(), 'b')
+      await flush()
+      expect(usePendingSwitchStore.getState().hold[id()]).toBe('background')
+      agent('working')
+      await flush()
+      expect(usePendingSwitchStore.getState().hold[id()]).toBe('agent-working')
+      agent('idle')
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(usePendingSwitchStore.getState().hold[id()]).toBe('background')
+      expect(io.transfer).not.toHaveBeenCalled()
+      jobs.mockResolvedValue('')
+      tickAccountSwitches()
+      await flush()
+      expect(leaf().accountId).toBe('b')
+    } finally { jobs.mockRestore() }
+  })
+
+  it.each(['ask', 'new login', 'new turn', 'new prompt', 'unrelated session', 'ordinary', 'cancel replacement'])('skips fixed continuation on %s', async reason => {
     if (reason !== 'ask') window.localStorage.setItem('swarmterm.resumeAfterSwitch', 'full')
     useAgentAccountsStore.setState(s => ({ statuses: { ...s.statuses,
       'claude-code:b': { state: 'connected', identity: 'b'.repeat(64) } } }))
@@ -854,6 +902,8 @@ describe('pool switch runtime', () => {
       'claude-code:b': { state: 'connected', identity: 'c'.repeat(64) }
     } })
     if (reason === 'new turn') agent('working')
+    if (reason === 'new prompt') io.session.forEach(cb => cb({ terminalId: id(), agentId: 'claude-code',
+      sessionId: 's', spawnId: io.spawn, prompt: true, atMs: Date.now() }))
     if (reason === 'cancel replacement') {
       agent('blocked')
       requestAccountSwitch(id(), 'c')

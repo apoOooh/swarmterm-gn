@@ -55,6 +55,8 @@ export interface PendingSwitch {
   /** Opaque set of live jobs displayed at the last hold. Consent is valid
    *  for just that set, on the same queued move and for one attempt. */
   backgroundRevision?: string
+  /** Keep checking work after a cutoff expires or another hold intervenes. */
+  backgroundRequired?: boolean
   backgroundApproval?: () => boolean
   source: SwitchSource
   /** A provisional pool join must be abandoned on leave, cancellation or failure. */
