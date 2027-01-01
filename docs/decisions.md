@@ -5,6 +5,17 @@ first. Architecture decisions with longer reasoning live in [adr/](adr/).
 
 ## 2027-01-01
 
+- **Rotation timing and running work** (user). Default to 85% used for
+  five hours and 95% for the week. Preserve the existing five-hour setting
+  on upgrade. Ignore a window for automatic rotation during the last
+  20 minutes before its reset. Check both windows independently. When a
+  hard limit is about to reset, wait for that account and continue there
+  under the automatic resume policy. Keep waiting for background commands
+  and helpers, even on a long wait. Offer a manual switch.
+- **Explain account changes** (user). Show both usage windows on the phone.
+  Keep the source window, usage, threshold and time to reset in rotation
+  diagnostics without login details. Verify Claude's email-only copy and
+  consent labels against the pinned account and organization.
 - **Open new Remote sessions in Chat** (user). A new Codex or Claude Code
   pane opens in Chat even before its first transcript arrives. Keep Live
   output available on demand and respect the reader's choice as history loads.
