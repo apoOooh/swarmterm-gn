@@ -403,7 +403,14 @@ export type Message = {
 }
 export type Page = { messages: Message[]; older?: string; truncated: boolean; found: boolean; /** Not written yet, rather than unavailable. */ absent?: boolean }
 export type ResumeQuery = { agent?: string; account?: string; search?: string; cursor?: string; refresh?: true }
-export type ResumeProgress = { cursor?: string; scanned: number; skipped: number; complete: boolean }
+export type ResumeProgress = {
+  cursor?: string
+  scanned: number
+  skipped: number
+  complete: boolean
+  /** Time left on the PC for the current handles, independent of phone clock skew. */
+  remainingMs?: number
+}
 export type Recent = {
   id: string
   name: string
