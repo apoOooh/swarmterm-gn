@@ -100,7 +100,7 @@ function joinedTarget(text: string): string | undefined {
 // Match inward from both ends so a hard wrap in the fixed wording cannot
 // shift the boundaries of the recipient. Keep any literal spaces intact.
 function labelValue(rows: string[], prefix: string, suffix = ''): string | null {
-  const text = joinRows(rows)
+  const text = joinRows(rows).trimEnd()
   const start = wrappedBoundary(text, prefix)
   const end = wrappedBoundary(text, suffix, true)
   if (start < 0 || end <= start) return null
@@ -114,11 +114,11 @@ export function readOwnershipDialog(screen: string, expected?: string, hardWrap 
   if (start === -1) return null
   const details = rows.findIndex((r, i) => i > start && /^(Started as|Logged in as)( |$)/.test(r))
   if (details === -1) return null
-  const title = joinRows(rows.slice(start, details))
+  const title = joinRows(rows.slice(start, details)).trimEnd()
   const organization = matchesWrapped(title, ORGANIZATION_TITLE)
   if (!organization && !matchesWrapped(title, OWNERSHIP_TITLE)) return null
   const logged = rows.findIndex((r, i) => i >= details && /^Logged in as( |$)/.test(r))
-  const exit = rows.findIndex((r, i) => i > logged && r.replace(SELECTED, '') === 'Exit Claude Code')
+  const exit = rows.findIndex((r, i) => i > logged && r.replace(SELECTED, '').trimEnd() === 'Exit Claude Code')
   if (logged === -1 || exit === -1 || rows.slice(details, exit).some(r => SELECTED.test(r))) return null
   const login = joinRows(rows.slice(logged, exit)).slice('Logged in as'.length).trim()
   if (!login) return null
@@ -127,7 +127,7 @@ export function readOwnershipDialog(screen: string, expected?: string, hardWrap 
   const selected = menu.findIndex(r => SELECTED.test(r))
   if (selected === -1 || menu.filter(r => SELECTED.test(r)).length !== 1) return null
   menu[selected] = menu[selected].replace(SELECTED, '')
-  if (menu[1] !== 'Change login') return null
+  if (menu[1]?.trimEnd() !== 'Change login') return null
   const permanent = menu.findIndex(r => r.startsWith('Continue,'))
   const copy = labelValue(menu.slice(TARGET, permanent < 0 ? undefined : permanent), 'Copy to ', ' and continue')
   if (!copy) return null
@@ -137,7 +137,7 @@ export function readOwnershipDialog(screen: string, expected?: string, hardWrap 
   const candidates = hardWrap ? [joined] : [expected, unwrapTarget(login), unwrapTarget(copy), joined]
   const target = candidates.find(t => t && matchesWrapped(login, t) && matchesWrapped(copy, t))
   if (!target) return null
-  const sourceLabel = joinRows(rows.slice(details, logged)).match(/^Started as[ \n]+(.+)$/s)?.[1]
+  const sourceLabel = joinRows(rows.slice(details, logged)).trimEnd().match(/^Started as[ \n]+(.+)$/s)?.[1]
   if (organization) {
     // Claude Code 2.1.358 shows both sides of the permanent approval.
     // Require the same login throughout, even though we never choose it.
@@ -200,7 +200,7 @@ export function readShareConsent(screen: string, expected?: string): TransferDia
   if (title === -1) return null
   const frame = rows.slice(title)
   if (frame.length < 3) return null
-  const options = frame.splice(-2).map((r) => ({ selected: SELECTED.test(r), text: r.replace(SELECTED, '') }))
+  const options = frame.splice(-2).map((r) => ({ selected: SELECTED.test(r), text: r.replace(SELECTED, '').trimEnd() }))
   if (!options.every((o, n) => CONSENT_OPTIONS[n].test(o.text))) return null
   if (options.filter((o) => o.selected).length !== 1) return null
   const full = labelValue(frame, SHARE_TITLE, `? ${ADMIN_WARNING}`)

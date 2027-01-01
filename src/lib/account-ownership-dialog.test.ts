@@ -165,6 +165,9 @@ it('reads only the live xterm cells after cursor movement, styling and screen cl
   try {
     expect(readOwnershipDialog(await draw(screen(2)))).toEqual({ selected: 2, target: 'work@example.test (Example Org)' })
     expect(readShareConsent(await draw(consent(1)))).toEqual({ selected: 1, target: 'work@example.test (Example Org)' })
+    const pad = (s: string) => s.replace(/(account|Code|login|Continue|Go Back|continue|read it\.)$/gm, '$1  ')
+    expect(readOwnershipDialog(await draw(pad(screen(2))))?.selected).toBe(2)
+    expect(readShareConsent(await draw(pad(consent(1))))?.selected).toBe(1)
     expect(readShareConsent(await draw('❯ draft'))).toBeNull()
   } finally { term.dispose() }
 })

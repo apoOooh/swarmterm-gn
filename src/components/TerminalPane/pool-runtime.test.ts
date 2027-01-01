@@ -820,6 +820,7 @@ describe('pool switch runtime', () => {
     useAgentAccountsStore.setState({ statuses: {} })
     const read = vi.spyOn(useAgentAccountsStore.getState(), 'refreshStatus').mockImplementation(async () => {
       useAgentAccountsStore.setState({ statuses: { 'claude-code:a': { state: 'connected', identity: loginA } } })
+      return useAgentAccountsStore.getState().statuses['claude-code:a']
     })
     try {
       start()
