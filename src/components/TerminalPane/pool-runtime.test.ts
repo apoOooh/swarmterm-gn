@@ -495,7 +495,7 @@ describe('pool switch runtime', () => {
     }
   })
 
-  it('carries interrupted work from fixed to pool through both Claude prompts exactly once', async () => {
+  it.each(['startup', 'first message'])('carries interrupted work through both Claude prompts exactly once at %s', async mode => {
     window.localStorage.setItem('swarmterm.resumeAfterSwitch', 'full')
     useAgentAccountsStore.setState(s => ({ statuses: { ...s.statuses,
       'claude-code:b': { state: 'connected', identity: 'b'.repeat(64) } } }))
@@ -521,26 +521,36 @@ describe('pool switch runtime', () => {
       "Continuing this conversation in a new account shares its history, including the files that Claude read, with that account. Its organization's admins may be able to read it.",
       draw(['Continue', 'Go Back'], at), 'enter to confirm · esc to cancel'
     ].join('\n')
-    io.screen = owner(0)
-    agent('blocked')
+    const early = mode === 'startup'
+    io.screen = early ? owner(0) : ''
+    agent(early ? 'blocked' : 'idle')
     await vi.advanceTimersByTimeAsync(800)
     expect(io.write).not.toHaveBeenCalled()
     update({ sessionId: 's' })
     session()
+    if (!early) {
+      // Some CLI versions ask only when the first message is submitted.
+      // The copy carries that message, so a second delivery would repeat it.
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(io.deliver).toHaveBeenCalledOnce()
+      expect(delivery().options.valid!()).toBe(true)
+      io.screen = owner(0)
+      agent('blocked')
+    }
     for (const frame of [owner(1), owner(2), consent(1), consent(0), '']) {
       io.write.mockImplementationOnce(async () => { io.screen = frame })
     }
     await vi.advanceTimersByTimeAsync(3000)
     expect(io.write.mock.calls.map(([, spawn, key]) => [spawn, key])).toEqual(
       ['\x1b[B', '\x1b[B', '\r', '\x1b[A', '\r'].map(key => ['new', key]))
-    expect(io.deliver).not.toHaveBeenCalled()
+    expect(io.deliver).toHaveBeenCalledTimes(early ? 0 : 1)
     update({ sessionId: 'copy' })
     session('copy')
     agent('idle')
     await vi.advanceTimersByTimeAsync(10_000)
     expect(io.deliver).toHaveBeenCalledOnce()
     expect(io.deliver.mock.calls[0][2]).toContain('cut off by the limit')
-    expect(delivery().options.valid!()).toBe(true)
+    expect(delivery().options.valid!()).toBe(early)
   })
 
   it('says so when the pane moves although the agent was never told', async () => {
