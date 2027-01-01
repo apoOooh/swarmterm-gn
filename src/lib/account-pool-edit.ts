@@ -24,7 +24,8 @@ export const POOL_NAME_MAX = 64
 export const POOL_MEMBERS_MAX = 32
 export const POOL_THRESHOLD_MIN = 50
 export const POOL_THRESHOLD_MAX = 99
-export const POOL_THRESHOLD_DEFAULT = 90
+export const POOL_THRESHOLD_DEFAULT = 85
+export const POOL_WEEKLY_THRESHOLD_DEFAULT = 95
 
 export function newPoolDraft(): PoolDraft {
   return { name: '', members: [], threshold: POOL_THRESHOLD_DEFAULT, whenExhausted: 'resume' }
