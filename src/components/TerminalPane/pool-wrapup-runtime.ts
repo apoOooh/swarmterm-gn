@@ -3,6 +3,7 @@ import { devLog } from '@/lib/dev-log'
 import { deliverHandoffBrief } from '@/lib/handoff-delivery'
 import { collectLeaves, type LeafNode } from '@/lib/layout-tree'
 import { noteOwnDraft } from '@/lib/own-draft'
+import { rotationLog } from '@/lib/pool-log'
 import { armVerdict, type ArmVerdict } from '@/lib/pool-wrapup'
 import { DEFAULT_TEMPLATE_ID } from '@/lib/templates'
 import { getKeyEventCount, getTerminalGeneration, getTerminalSpawnId } from '@/lib/terminal-registry'
@@ -134,10 +135,10 @@ function dropPane(terminalId: string): void {
   const r = store.get(terminalId)
   stopDelivery(terminalId)
   early.delete(terminalId)
-  store.drop(terminalId)
   // A pool move queued for it goes too (never a user's pick): the pane is
   // no longer the pool's to move.
   dropPoolPending(terminalId, 'left-pool')
+  store.drop(terminalId)
   // An armed notice must not reach a pane that left its pool.
   if (armed.has(terminalId) || arming.has(terminalId) || (r?.phase === 'preparing' && r.noticeAt === undefined)) onPaused(terminalId)
 }
@@ -170,7 +171,7 @@ function onPaused(terminalId: string): void {
   void poolWrapupDisarm(terminalId).catch(() => {})
 }
 
-async function arm(pane: PooledPane, cycleKey: string, spawnId: string, sessionId: string): Promise<void> {
+async function arm(pane: PooledPane, { cycleKey, reason }: Extract<ArmVerdict, { kind: 'arm' }>, spawnId: string, sessionId: string): Promise<void> {
   const store = usePoolRotationStore.getState()
   const attempt: Arm = { terminalId: pane.terminalId, poolId: pane.poolId, account: pane.account, cycleKey, spawnId, sessionId }
   arming.set(pane.terminalId, attempt)
@@ -198,6 +199,7 @@ async function arm(pane: PooledPane, cycleKey: string, spawnId: string, sessionI
     if (handoffDir !== undefined) armed.add(pane.terminalId)
     const moved = store.setPhase(pane.terminalId, 'preparing', {
       trigger: 'threshold',
+      reason,
       cycleKey,
       lastNoticeCycle: cycleKey,
       sessionId,
@@ -207,7 +209,7 @@ async function arm(pane: PooledPane, cycleKey: string, spawnId: string, sessionI
       handoffs: handoffDir === undefined ? 'none' : undefined,
       stuck: undefined
     })
-    if (moved) poolLog(pane.terminalId, 'notice-armed', { folder: handoffDir !== undefined })
+    if (moved) poolLog(pane.terminalId, 'notice-armed', { folder: handoffDir !== undefined, ...rotationLog({ trigger: 'threshold', reason }) })
     const hit = early.get(pane.terminalId)
     early.delete(pane.terminalId)
     if (moved && hit !== undefined) noteHookDelivery(hit)
@@ -340,7 +342,7 @@ export function tickPoolWrapup(now = Date.now()): void {
       // Below the threshold again, a member freed up, paused: no chip.
       if (r.stuck !== undefined) store.patch(pane.terminalId, { stuck: undefined })
       if (verdict?.kind === 'arm' && spawnId !== undefined && pane.sessionId !== undefined) {
-        void arm(pane, verdict.cycleKey, spawnId, pane.sessionId)
+        void arm(pane, verdict, spawnId, pane.sessionId)
       }
       continue
     }

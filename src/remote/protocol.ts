@@ -133,6 +133,7 @@ export type Request = {
   /** Account handles in rotation order. */
   members?: string[]
   threshold?: number
+  weeklyThreshold?: number
   whenExhausted?: RemotePool['whenExhausted']
   rotate?: PoolRotate
   branch?: string
@@ -212,6 +213,7 @@ export type RemoteUsage = { at: number; fiveHour?: RemoteWindow; sevenDay?: Remo
 export const switchReasons = {
   'agent-working': 'Agent working', 'agent-blocked': 'Waiting for an answer',
   subagents: 'Subagents running', draft: 'Draft on PC', typing: 'Typing on PC',
+  background: 'Background commands or helpers running', 'background-unknown': 'Checking background work',
   settling: 'Settling', hidden: 'Pane hidden on PC',
 }
 /** Why the pane cannot change its account now, or why the last try failed. */
@@ -241,12 +243,15 @@ export type RemotePool = {
     blocked?: true
   }[]
   threshold: number
+  weeklyThreshold?: number
   whenExhausted: 'resume' | 'notify'
   /** Some accounts cannot be shown. The PC refuses to save it, but not to delete it. */
   partial?: true
 }
 export type LaunchPools = {
   pools: RemotePool[]
+  /** Older desktops reject an extra field on pool.save, even on first creation. */
+  separateThresholds?: true
   /** By account handle. Follows an account through renames and reconnects. */
   keys?: Record<string, string>
   /** Named profiles sharing the default folder are fixed-account only. */
@@ -260,6 +265,7 @@ export type LaunchPools = {
 export type PaneRotation = {
   status?: string
   detail?: string
+  reason?: import('../lib/pool-rotation').RotationReason
   next?: string
   noNext?: string
   canSwitch?: true
@@ -529,7 +535,7 @@ export function paneRequest(workspaceId: string, pane: Pane, command: PaneComman
 
 export type PoolCommand =
   | { op: 'pool.save'; pool?: string; poolRevision?: string; name: string; members: string[]; threshold: number
-      whenExhausted: RemotePool['whenExhausted']; confirmed?: true }
+      weeklyThreshold?: number; whenExhausted: RemotePool['whenExhausted']; confirmed?: true }
   | { op: 'pool.delete'; pool: string; poolRevision: string }
   | { op: 'pool.unblock'; pool: string; poolRevision: string; account: string }
 

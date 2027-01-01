@@ -188,6 +188,10 @@ export const releaseOutput = (id: string, spawnId: string): void => {
 export const isTerminalAgentAlive = (id: string): Promise<boolean> =>
   invoke<boolean>('terminal_agent_alive', { id })
 
+/** Empty when clear, opaque revision when busy, null if unverified. */
+export const terminalBackgroundWork = (id: string, spawnId: string): Promise<string | null> =>
+  invoke('terminal_background_work', { id, spawnId })
+
 /**
  * Write that Rust only performs while the pane still runs the PTY generation
  * the caller pinned (voice dictation). Rejects with `target-gone` after a

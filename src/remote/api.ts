@@ -596,7 +596,7 @@ export async function execute(q: Request, active: () => boolean, cursor?: Cursor
   const poolChange = op === 'pool.join' || op === 'pool.leave' || op === 'pool.rotate'
   const creates = op === 'workspace.create' || op === 'pane.create' || op === 'session.create' || op === 'session.split'
   if (!poolChange && !creates && (q.pool !== undefined || q.poolRevision !== undefined)) fail()
-  if ([q.members, q.threshold, q.whenExhausted].some(v => v !== undefined) || (!poolChange && q.rotate !== undefined)) fail()
+  if ([q.members, q.threshold, q.weeklyThreshold, q.whenExhausted].some(v => v !== undefined) || (!poolChange && q.rotate !== undefined)) fail()
   const finishing = op === 'draft.send' || op === 'draft.clear'
   if (op !== 'slash.send' && (q.slash !== undefined || (q.confirmed !== undefined && op !== 'pane.resume' && op !== 'account.force' && op !== 'menu.key' && op !== 'queue.steer' && op !== 'question.submit' && !finishing && q.anyway === undefined))) fail()
   if (op !== 'queue.steer' && q.queue !== undefined) fail()

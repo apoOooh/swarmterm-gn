@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  POOL_RISK_ACK_KEY, acknowledgePoolRisk, addMember, eligibleMembers, moveMember, newPoolDraft,
+  POOL_RISK_ACK_KEY, acknowledgePoolRisk, addMember, draftFromPool, eligibleMembers, moveMember, newPoolDraft,
   poolRiskAcknowledged, removeMember, validateDraft, type PoolDraft
 } from './account-pool-edit'
 
@@ -42,6 +42,14 @@ describe('member order', () => {
 })
 
 describe('validateDraft (mirrors valid_structure)', () => {
+  it('keeps existing five-hour settings and defaults missing weekly thresholds independently', () => {
+    expect(newPoolDraft()).toMatchObject({ threshold: 85, weeklyThreshold: 95 })
+    const legacy = { id: 'existing', provider: 'claude-code' as const, name: 'Work', members: [null],
+      threshold: 73, whenExhausted: 'resume' as const }
+    expect(draftFromPool(legacy)).toMatchObject({ threshold: 73, weeklyThreshold: 95 })
+    expect(draftFromPool({ ...legacy, weeklyThreshold: 86 })).toMatchObject({ threshold: 73, weeklyThreshold: 86 })
+  })
+
   it('accepts a sane draft', () => {
     expect(validateDraft(draft(), accounts)).toBeNull()
   })
@@ -58,6 +66,10 @@ describe('validateDraft (mirrors valid_structure)', () => {
     expect(validateDraft(draft({ members: ['gone'] }), accounts)).toMatch(/Claude Code/)
   })
   it('checks threshold and exhausted mode', () => {
+    for (const weeklyThreshold of [49, 100, 72.5, NaN]) {
+      expect(validateDraft(draft({ weeklyThreshold }), accounts)).toMatch(/weekly threshold.*50 to 99/i)
+    }
+    expect(validateDraft(draft({ weeklyThreshold: 99 }), accounts)).toBeNull()
     expect(validateDraft(draft({ threshold: 49 }), accounts)).toMatch(/50 to 99/)
     expect(validateDraft(draft({ threshold: 100 }), accounts)).toMatch(/50 to 99/)
     expect(validateDraft(draft({ threshold: 72.5 }), accounts)).toMatch(/50 to 99/)

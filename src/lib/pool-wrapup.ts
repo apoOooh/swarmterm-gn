@@ -10,30 +10,31 @@
  * member counts as a next account (`nextPoolAccount` ranks it last).
  */
 import type { AccountPool } from '@/tauri/accounts'
-import { nextPoolAccount, type MemberLookup } from './account-pool'
-import { usageWindow, type AccountUsage, type UsageWindow } from './account-usage'
-import { cycleKeyFor, isSkipped, type MemberId, type PoolRotation } from './pool-rotation'
-
-export type UsageWindowName = 'five-hour' | 'seven-day'
+import { nextPoolAccount, weeklyThreshold, type MemberLookup, type PoolThresholds } from './account-pool'
+import { usageWindow, type AccountUsage } from './account-usage'
+import { cycleKeyFor, isSkipped, type MemberId, type PoolRotation, type RotationReason } from './pool-rotation'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-function crossed(w: UsageWindow | null | undefined, threshold: number, nowMs: number): boolean {
-  if (!w || !Number.isFinite(w.pct) || w.pct < 0 || w.pct > 100) return false
-  // Past its reset the real number restarted near 0: a stale sample must
-  // not start a cycle that is already over.
-  if (w.resetsAt && w.resetsAt * 1000 <= nowMs) return false
-  return w.pct >= threshold
-}
+/** Applies to the source of automatic moves only. A full destination is
+ *  unavailable until it actually resets. Also checked in pool_wrapup.rs. */
+export const SOURCE_RESET_GUARD_MS = 20 * 60_000
 
-/** The first window (five-hour before weekly) at or above `threshold`. */
-export function crossedWindow(usage: AccountUsage | undefined, threshold: number, nowMs: number): { window: UsageWindowName; resetsAt?: number } | undefined {
-  if (crossed(usageWindow(usage, 'fiveHour', nowMs), threshold, nowMs)) return { window: 'five-hour', resetsAt: usage?.fiveHour?.resetsAt ?? undefined }
-  if (crossed(usageWindow(usage, 'sevenDay', nowMs), threshold, nowMs)) return { window: 'seven-day', resetsAt: usage?.sevenDay?.resetsAt ?? undefined }
+/** Ignore each soon-to-reset window independently. */
+export function crossedWindow(usage: AccountUsage | undefined, pool: PoolThresholds, nowMs: number): RotationReason | undefined {
+  for (const [key, window, threshold] of [
+    ['fiveHour', 'five-hour', pool.threshold],
+    ['sevenDay', 'seven-day', weeklyThreshold(pool)]
+  ] as const) {
+    const w = usageWindow(usage, key, nowMs)
+    if (!w || w.pct < threshold) continue
+    if (w.resetsAt && w.resetsAt * 1000 <= nowMs + SOURCE_RESET_GUARD_MS) continue
+    return { window, pct: w.pct, threshold, resetsAt: w.resetsAt ?? undefined }
+  }
   return undefined
 }
 
-export function usageCycleKey(account: MemberId, hit: NonNullable<ReturnType<typeof crossedWindow>>, usage?: AccountUsage): string {
+export function usageCycleKey(account: MemberId, hit: RotationReason, usage?: AccountUsage): string {
   const key = cycleKeyFor(account, hit.window, hit.resetsAt)
   const w = hit.window === 'five-hour' ? usage?.fiveHour : usage?.sevenDay
   return hit.resetsAt || !w ? key : `${key}:${w.cycleAt ?? w.sampledAt ?? usage?.at}`
@@ -72,14 +73,14 @@ export interface ArmCheck {
  * full pool does not.
  */
 export type ArmVerdict =
-  | { kind: 'arm'; cycleKey: string }
+  | { kind: 'arm'; cycleKey: string; reason: RotationReason }
   | { kind: 'stuck'; cycleKey: string; earliestFree?: number }
 
 export function armVerdict(c: ArmCheck): ArmVerdict | null {
   const r = c.rotation
   if (r === undefined || r.phase !== 'idle' || r.paused) return null
   if (c.agentId !== 'claude-code') return null
-  const hit = crossedWindow(c.usage, c.pool.threshold, c.nowMs)
+  const hit = crossedWindow(c.usage, c.pool, c.nowMs)
   if (hit === undefined) return null
   const cycleKey = usageCycleKey(c.account, hit, c.usage)
   if (cycleKey === r.lastNoticeCycle) return null
@@ -96,7 +97,7 @@ export function armVerdict(c: ArmCheck): ArmVerdict | null {
   const next = nextPoolAccount(c.pool, c.account, lookupWithout(c.lookup, r), c.nowMs)
   if (next.account === undefined) return next.earliestFree === undefined ? { kind: 'stuck', cycleKey } : { kind: 'stuck', cycleKey, earliestFree: next.earliestFree }
   if (c.spawnId === undefined || c.sessionId === undefined || !UUID.test(c.sessionId)) return null
-  return { kind: 'arm', cycleKey }
+  return { kind: 'arm', cycleKey, reason: hit }
 }
 
 /** The cycle to arm the notice for, or `null` when the pane keeps working. */

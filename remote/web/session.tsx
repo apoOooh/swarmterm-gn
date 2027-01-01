@@ -20,7 +20,7 @@ import type { ReadScreen } from './live-screen'
 import { pcOffline, pendingPair, type Client, type Recovery } from './client'
 import { usePcConnection, usePaneWatch } from './use-pc-connection'
 import { MediaScope, useMediaSeen } from './media'
-import { PaneAccounts } from './accounts'
+import { headerUsage, PaneAccounts } from './accounts'
 import { PoolDialog } from './pools'
 import { Chat } from './chat'
 import { useCommands, type MenuInput } from './cli'
@@ -641,9 +641,8 @@ export function Session({ pc, leave, incoming }: { incoming?: { notice?: string;
   const account = p?.account && inventory?.launch?.find(row => row.agent === p.agent)
     ?.accounts.find(row => row.id === p.account?.current)
   const usage = account?.usage
-  const limit = usage?.fiveHour ?? usage?.sevenDay
-  const quota = account && <span className="session-quota" title={limit ? 'Percentage used' : 'Usage unavailable'}>
-    {limit ? (usage?.fiveHour ? '5H ' : '7D ') + Math.round(limit.pct) + '%' : 'Usage —'}
+  const quota = account && <span className="session-quota" title={usage?.fiveHour || usage?.sevenDay ? 'Percentage used' : 'Usage unavailable'}>
+    {headerUsage(usage)}
   </span>
   const branch = restored?.target === target && restored?.generation === p?.generation ? restored?.branch : undefined
   function selectAgent(id?: string) {

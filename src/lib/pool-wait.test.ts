@@ -45,6 +45,11 @@ describe('resumeAtFor', () => {
 })
 
 describe('poolUsageResets', () => {
+  it('uses the independent weekly setting when collecting reset times', () => {
+    const weekly = lookupOf({ a: { usage: { at: NOW, sevenDay: { pct: 94, resetsAt: sec(NOW + 3600_000) } } } })
+    expect(poolUsageResets(pool(['a']), weekly, NOW)).toEqual([])
+    expect(poolUsageResets({ ...pool(['a']), weeklyThreshold: 94 }, weekly, NOW)).toEqual([NOW + 3600_000])
+  })
   it('lists only full, future windows of members', () => {
     const p = pool(['a', 'b', 'c'])
     const l = lookupOf({ a: full(NOW + 100_000), b: free, c: full(NOW - 1000) })

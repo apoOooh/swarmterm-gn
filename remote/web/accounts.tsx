@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ChevronDown, ChevronRight, Clock3, Pencil, Plus, Repeat, UserRound, X } from 'lucide-react'
 import { usageAge } from '../../src/lib/account-usage'
+import { poolReasonText } from '../../src/lib/pool-reason'
 import {
   switchProblems, switchReasons, type LaunchAgent, type Pane, type PaneAccountState, type PoolRotate, type RemotePool,
   type RemoteUsage, type RemoteWindow,
@@ -15,6 +16,18 @@ const reset = new Intl.DateTimeFormat(undefined, { weekday: 'short', hour: 'nume
 
 function percent(window?: RemoteWindow) {
   return window ? Math.round(window.pct) + '%' : '—'
+}
+
+function thresholds(pool: RemotePool) {
+  return pool.weeklyThreshold === undefined ? pool.threshold + '%'
+    : pool.threshold + '% of 5h or ' + pool.weeklyThreshold + '% of weekly usage'
+}
+
+export function headerUsage(usage?: RemoteUsage) {
+  const parts: string[] = []
+  if (usage?.fiveHour) parts.push('5H ' + percent(usage.fiveHour))
+  if (usage?.sevenDay) parts.push('7D ' + percent(usage.sevenDay))
+  return parts.join(' · ') || 'Usage —'
 }
 
 function WindowLine({ label, value }: { label: string; value?: RemoteWindow }) {
@@ -88,6 +101,7 @@ export function PaneAccounts({ pane, options, busy, refresh, change, edit }: Pro
         <b>Account</b>
         <bdi>{pool && <span className="account-prefix">{pool.name} › </span>}{current.name}</bdi>
         {status ? <span className="pane-account-status">{status}</span> : age && <Clock3 size={15} data-age aria-label={age} />}
+        {view.rotation?.reason && <span className="pool-reason">{poolReasonText(view.rotation.reason)}</span>}
         {usage?.fiveHour && <WindowLine label="5h " value={usage.fiveHour} />}
         {usage?.sevenDay && <WindowLine label="7d " value={usage.sevenDay} />}
         <ChevronDown size={16} aria-hidden="true" />
@@ -146,6 +160,7 @@ function AccountPicker({ trigger, close, options, view, busy, change, edit }: {
           <section className="pool-state" aria-label="Rotation">
             <h3>Using {current.name} in {pool?.name ?? 'an account pool'}</h3>
             {rotation?.status && <p><b>{rotation.status}</b>{rotation.detail && ' · ' + rotation.detail}</p>}
+            {rotation?.reason && <p>{poolReasonText(rotation.reason)}</p>}
             {rotation && !next && rotation.noNext && <p>Next: {rotation.noNext}</p>}
             <div className="pool-buttons">
               {next && rotation?.canSwitch && <button disabled={busy}
@@ -166,9 +181,9 @@ function AccountPicker({ trigger, close, options, view, busy, change, edit }: {
           {pools.map(row => (
             <div className="pool-row" key={row.id}>
               <button className="account-row" aria-current={row === pool} disabled={busy || row === pool || row.partial}
-                onClick={() => change({ op: 'pool.join', pool: row.id, poolRevision: row.revision }, row.name + ' at ' + row.threshold + '%')}>
+                onClick={() => change({ op: 'pool.join', pool: row.id, poolRevision: row.revision }, row.name + ' at ' + thresholds(row))}>
                 <span><bdi>{row.name}</bdi>{row === pool ? <small>Active pool</small> : <ChevronRight size={17} />}</span>
-                <span className="pool-members">{poolSummary(row, accounts)} · moves on at {row.threshold}%</span>
+                <span className="pool-members">{poolSummary(row, accounts)} · moves on at {thresholds(row)}</span>
               </button>
               <button aria-label={'Edit ' + row.name} onClick={() => edit(row)}><Pencil size={17} /></button>
             </div>

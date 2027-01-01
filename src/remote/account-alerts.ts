@@ -130,7 +130,7 @@ function scan() {
     const lookup = currentMemberLookup(pool)
     const states = pool.members.map(id => {
       const input = lookup(id)
-      return input && memberAvailability(input, pool.threshold, now).state
+      return input && memberAvailability(input, pool, now).state
     })
     if (states.some(s => !s || s === 'unknown')) continue
     const count = states.filter(s => s === 'available').length

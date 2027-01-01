@@ -40,6 +40,9 @@ pub const KEEP_FOR: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 /// Longest cycle key accepted from the renderer (`cycleKeyFor` output).
 const MAX_CYCLE_KEY: usize = 256;
 
+/// Near a known reset, let the account recover instead of interrupting it.
+const RESET_GUARD_MS: u64 = 20 * 60_000;
+
 /// One armed notice: bound to the pty generation and session it was armed
 /// for, so a respawn or a new conversation never receives a stale notice.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,7 +86,7 @@ impl Slot {
         } else {
             value
                 .parse::<u64>()
-                .is_ok_and(|at| at.saturating_mul(1000) > now)
+                .is_ok_and(|at| at.saturating_mul(1000) > now.saturating_add(RESET_GUARD_MS))
         }
     }
 }
@@ -115,6 +118,10 @@ impl WrapUps {
             return Err("Wrap-up cancelled".into());
         }
         self.pending.remove(terminal_id);
+        // Folder preparation may have taken us into the reset guard.
+        if !slot.unexpired(crate::warroom::now_ms()) {
+            return Err("Wrap-up cycle is no longer current".into());
+        }
         self.arm(terminal_id, slot);
         Ok(())
     }
@@ -556,6 +563,7 @@ mod tests {
                 provider: "claude-code".into(),
                 members: vec![None, Some("other".into())],
                 threshold: 90,
+                weekly_threshold: 95,
                 when_exhausted: "resume".into(),
             },
             source: None,
@@ -569,9 +577,13 @@ mod tests {
     #[test]
     fn pool_wrapup_hook_rejects_stale_threshold_cycles() {
         let now = 2_000_000_000;
-        assert!(slot("g", S1, "|five-hour|2000001").unexpired(now));
+        for window in ["five-hour", "seven-day"] {
+            assert!(slot("g", S1, &format!("|{window}|2001201")).unexpired(now));
+            assert!(!slot("g", S1, &format!("|{window}|2001200")).unexpired(now));
+            assert!(!slot("g", S1, &format!("|{window}|2000001")).unexpired(now));
+        }
         assert!(!slot("g", S1, "|five-hour|2000000").unexpired(now));
-        assert!(!slot("g", S1, "other|five-hour|2000001").unexpired(now));
+        assert!(!slot("g", S1, "other|five-hour|2001201").unexpired(now));
         assert!(slot("g", S1, "|seven-day|none:1999000000").unexpired(now));
         assert!(!slot("g", S1, "|seven-day|none:1000000000").unexpired(now));
     }
@@ -634,7 +646,15 @@ mod tests {
         let current = w.begin_arm("t");
         assert!(w.finish_arm("t", replaced, slot("g1", S1, "c")).is_err());
         assert_eq!(w.take_for_hook("t", "g1", S1), None);
-        w.finish_arm("t", current, slot("g1", S2, "c")).unwrap();
+        let reset = crate::warroom::now_ms() / 1000;
+        let imminent = format!("|five-hour|{}", reset + 60);
+        assert!(w
+            .finish_arm("t", current, slot("g1", S2, &imminent))
+            .is_err());
+        assert_eq!(w.take_for_hook("t", "g1", S2), None);
+        let fresh = format!("|five-hour|{}", reset + 3600);
+        let current = w.begin_arm("t");
+        w.finish_arm("t", current, slot("g1", S2, &fresh)).unwrap();
         assert!(w.take_for_hook("t", "g1", S2).is_some());
     }
 

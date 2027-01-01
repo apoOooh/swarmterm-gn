@@ -13,6 +13,14 @@ const sample = (five?: number, seven?: number, fiveReset = NOW + 2 * H, sevenRes
 const ok = (five = 10, seven = 10): MemberInput => ({ status: 'connected', usage: sample(five, seven) })
 
 describe('memberAvailability', () => {
+  it('uses independent pool thresholds even for candidates about to reset', () => {
+    const policy = { threshold: 85 }
+    expect(memberAvailability(ok(84, 94), policy, NOW).state).toBe('available')
+    expect(memberAvailability(ok(85, 94), policy, NOW).reasons).toEqual(['five-hour'])
+    expect(memberAvailability(ok(84, 95), policy, NOW).reasons).toEqual(['seven-day'])
+    expect(memberAvailability(ok(84, 92), { ...policy, weeklyThreshold: 92 }, NOW).reasons).toEqual(['seven-day'])
+  })
+
   it('is available when logged in and both windows are below the threshold', () => {
     expect(memberAvailability(ok(89, 89), 90, NOW)).toEqual({ state: 'available', reasons: [] })
   })

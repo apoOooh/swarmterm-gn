@@ -806,6 +806,61 @@ mod live_session_tests {
     }
 }
 
+fn live_claude_pane(
+    app: &AppHandle,
+    id: &str,
+    spawn_id: &str,
+) -> Option<(u32, Option<std::path::PathBuf>)> {
+    let state = app.state::<AppState>();
+    let terminals = state.terminals.lock().ok()?;
+    let t = terminals.get(id)?;
+    let pid = t.pid?;
+    (live_pane_matches(&t.spawn_id, t.agent_id.as_deref(), spawn_id)
+        && t.agent_root.matches(pid, &t.spawn_id, t.is_hosted()))
+    .then(|| (pid, t.profile_dir.clone()))
+}
+
+/// Empty when clear, opaque revision when busy, None on an uncertain
+/// snapshot. No lock is held during the process tree walk.
+#[tauri::command]
+pub async fn terminal_background_work(
+    webview: tauri::Webview,
+    app: AppHandle,
+    id: String,
+    spawn_id: String,
+) -> Result<Option<String>, String> {
+    files_main_only(&webview)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let before = live_claude_pane(&app, &id, &spawn_id)?;
+        #[cfg(windows)]
+        let started = crate::task_origins::creation;
+        #[cfg(not(windows))]
+        let started = |_: u32| None;
+        let commands = crate::sessions::live::background_commands(
+            &crate::agent_process::snapshot()?,
+            before.0,
+            started,
+            crate::agent_process::command_line,
+        )?;
+        #[cfg(windows)]
+        let tasks = crate::task_api::active_for_pane(&id, &spawn_id)?;
+        #[cfg(not(windows))]
+        let tasks = Vec::<String>::new();
+        if live_claude_pane(&app, &id, &spawn_id)? != before {
+            return None;
+        }
+        if commands.is_empty() && tasks.is_empty() {
+            return Some(String::new());
+        }
+        let mut revision = DefaultHasher::new();
+        (spawn_id, commands, tasks).hash(&mut revision);
+        Some(format!("{:016x}", revision.finish()))
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 /// The conversation the Claude Code in this pane has open, by its own live
 /// record (`sessions::live`). For a pane reattached after an app restart,
 /// whose launch metadata no longer proves it. `None` on any doubt, also when
@@ -819,18 +874,7 @@ pub async fn terminal_live_session(
     account_id: Option<String>,
 ) -> Result<Option<String>, String> {
     files_main_only(&webview)?;
-    let pane = move |app: &AppHandle| {
-        let state = app.state::<AppState>();
-        let terminals = state
-            .terminals
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let t = terminals.get(&id)?;
-        let pid = t.pid?;
-        (live_pane_matches(&t.spawn_id, t.agent_id.as_deref(), &spawn_id)
-            && t.agent_root.matches(pid, &t.spawn_id, t.is_hosted()))
-        .then(|| (pid, t.profile_dir.clone()))
-    };
+    let pane = move |app: &AppHandle| live_claude_pane(app, &id, &spawn_id);
     tauri::async_runtime::spawn_blocking(move || {
         let Some(before) = pane(&app) else {
             return Ok(None);

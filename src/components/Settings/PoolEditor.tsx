@@ -63,13 +63,19 @@ export function PoolEditor({ initial, accounts, busy, onSave, onCancel }: PoolEd
       {hasCodex && <p className="text-xs text-muted-foreground">Codex accounts cannot be added to a pool.</p>}
     </div>
 
-    <label className="flex items-center gap-2 text-sm">
-      <span>Move on at</span>
-      <input type="number" min={POOL_THRESHOLD_MIN} max={POOL_THRESHOLD_MAX} step={1} value={Number.isNaN(draft.threshold) ? '' : draft.threshold}
-        onChange={e => setDraft({ ...draft, threshold: e.target.valueAsNumber })}
-        className="w-16 rounded border border-input bg-background p-1 text-sm tabular-nums" aria-label="Threshold in percent" />
-      <span className="text-muted-foreground">% of the 5-hour or weekly limit</span>
-    </label>
+    <fieldset className="space-y-1 text-sm">
+      <legend>Move on when either limit reaches its threshold</legend>
+      {([['threshold', '5-hour'], ['weeklyThreshold', 'Weekly']] as const).map(([field, label]) => (
+        <label key={field} className="flex items-center gap-2">
+          <span className="w-16">{label}</span>
+          <input type="number" min={POOL_THRESHOLD_MIN} max={POOL_THRESHOLD_MAX} step={1}
+            value={Number.isNaN(draft[field]) ? '' : draft[field]}
+            onChange={e => setDraft({ ...draft, [field]: e.target.valueAsNumber })}
+            className="w-16 rounded border border-input bg-background p-1 tabular-nums" aria-label={label + ' threshold in percent'} />
+          <span>%</span>
+        </label>
+      ))}
+    </fieldset>
 
     <fieldset className="space-y-1 text-sm">
       <legend className="mb-1">When every account is used up</legend>

@@ -1,6 +1,6 @@
-import { blockKey, memberAvailability } from '@/lib/account-pool'
+import { blockKey, memberAvailability, weeklyThreshold } from '@/lib/account-pool'
 import {
-  acknowledgePoolRisk, poolRiskAcknowledged, validateDraft, type PoolMember,
+  acknowledgePoolRisk, POOL_WEEKLY_THRESHOLD_DEFAULT, poolRiskAcknowledged, validateDraft, type PoolMember,
 } from '@/lib/account-pool-edit'
 import type { LeafNode } from '@/lib/layout-tree'
 import { menuNextTarget, noTargetReason, noTargetText, phaseChip, poolMenuModel } from '@/lib/pool-ui'
@@ -51,7 +51,7 @@ function current(): AccountPool[] {
 // The handle names a pool for as long as it exists. The revision changes with
 // its content, so an edit or a join never applies to a pool the phone has not seen.
 function entryFor(pool: AccountPool): Entry {
-  const content = JSON.stringify([pool.name, pool.members, pool.threshold, pool.whenExhausted])
+  const content = JSON.stringify([pool.name, pool.members, pool.threshold, weeklyThreshold(pool), pool.whenExhausted])
   const known = entries.get(pool.id)
   if (known?.content === content) return known
   const entry = { handle: known?.handle ?? random(), revision: random(), content }
@@ -91,12 +91,12 @@ export function poolCatalog(): LaunchPools | undefined {
       const account = handles.get(member)?.id
       const input = lookup(member)
       if (!account || !input) return []
-      const { state, until } = memberAvailability(input, pool.threshold, now)
+      const { state, until } = memberAvailability(input, pool, now)
       return [{ account, state, until, blocked: (blocks[blockKey(member)] ?? 0) > now || undefined }]
     })
     return {
       id: handle, revision, name: shownName(pool, i), members, threshold: pool.threshold,
-      whenExhausted: pool.whenExhausted,
+      weeklyThreshold: weeklyThreshold(pool), whenExhausted: pool.whenExhausted,
       // The phone would drop an account that it cannot see.
       partial: members.length !== pool.members.length || undefined,
     }
@@ -106,7 +106,8 @@ export function poolCatalog(): LaunchPools | undefined {
     const row = a.aliasesDefault && handles.get(a.id)
     return row ? [row.id] : []
   })
-  return { pools, keys, aliases: aliases.length ? aliases : undefined, risk: (!pools.length && !poolRiskAcknowledged(localStorage)) || undefined }
+  return { pools, keys, separateThresholds: true, aliases: aliases.length ? aliases : undefined,
+    risk: (!pools.length && !poolRiskAcknowledged(localStorage)) || undefined }
 }
 
 /** Same rules as the desktop's pane menu, with handles for the phone. */
@@ -133,11 +134,13 @@ export function panePool(leaf: LeafNode): { pool?: string; rotation?: PaneRotati
   const pool = leaf.agentId === AGENT ? current().find(p => p.id === leaf.poolId) : undefined
   if (!pool) return {}
   const { rotation, next, model, chip, reason, now } = rotationOf(leaf, pool)
+  const cause = rotation?.poolId === pool.id && rotation.reason
   const handles = accountHandles()
   return {
     pool: entryFor(pool).handle,
     rotation: rotation && {
       status: chip?.label, detail: chip?.title,
+      reason: cause ? { window: cause.window, threshold: cause.threshold, pct: cause.pct, resetsAt: cause.resetsAt } : undefined,
       next: next === undefined ? undefined : handles.get(next)?.id,
       noNext: reason && noTargetText(reason, m => handles.get(m)?.name ?? 'An account', now),
       canSwitch: (next !== undefined && handles.has(next) && model.switchNow.visible && model.switchNow.enabled) || undefined,
@@ -190,7 +193,7 @@ export function pickedPool(q: Request) {
 }
 
 const FIELDS: Partial<Record<Request['op'], string[]>> = {
-  'pool.save': ['pool', 'poolRevision', 'name', 'members', 'threshold', 'whenExhausted', 'confirmed'],
+  'pool.save': ['pool', 'poolRevision', 'name', 'members', 'threshold', 'weeklyThreshold', 'whenExhausted', 'confirmed'],
   'pool.delete': ['pool', 'poolRevision'],
   'pool.unblock': ['pool', 'poolRevision', 'account'],
 }
@@ -239,6 +242,9 @@ export async function managePools(q: Request, active: () => boolean): Promise<Re
       'starting with a letter or number. It must not look like a key or an ID.' }
   const draft = {
     id: pool?.id, name, members: chosen, threshold: q.threshold as number, whenExhausted: q.whenExhausted!,
+    // Older phones can rename or reorder without changing the weekly setting.
+    weeklyThreshold: q.weeklyThreshold === undefined
+      ? pool?.weeklyThreshold ?? POOL_WEEKLY_THRESHOLD_DEFAULT : q.weeklyThreshold,
   }
   const problem = validateDraft(draft, accounts)
   if (problem) return { id, error: problem }

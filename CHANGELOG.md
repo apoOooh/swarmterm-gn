@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+- Claude Code pool switches wait for detected background commands and
+  helpers. You can choose a manual switch if the work can stop.
+- Pools have separate five-hour and weekly thresholds, initially 85% and
+  95%. Existing pools keep their five-hour setting. A window that resets
+  within 20 minutes no longer triggers an automatic move.
+- Remote shows both usage windows and explains which one triggered a move.
+  Rotation logs distinguish a source reset from an unavailable destination.
+- Swarmterm now verifies Claude's copy and sharing prompts when they show
+  only the email address, including when it wraps onto another line.
+
 ## [1.37.12] - 2027-01-01
 
 - Remote opens new Claude Code and Codex sessions in Chat before the first
