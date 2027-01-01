@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { Terminal } from '@xterm/headless'
 import { draftRow } from './prompt-draft'
 import { BLOCKED_FIELD_MS } from './agent-state/hook-signal'
-import { beforeDialog, canReadBack, heldScreen, holdsPaste, isClaudeLoginCode, remoteInput as readInput, remoteMenu, screenModel } from './remote-input'
+import { beforeDialog, canReadBack, detectorMessageField, heldScreen, holdsPaste, isClaudeLoginCode, remoteInput as readInput, remoteMenu, screenModel } from './remote-input'
 
 // The message field has its own tests below.
 function remoteInput(...args: Parameters<typeof readInput>) {
@@ -942,6 +942,26 @@ it('distinguishes Claude scheduled retry from a menu only inside a verified comp
     const live = screen([rule, '❯ ', rule, ...footer, ...status, control])
     expect(readInput('claude-code', live).composer).toBeUndefined()
   }
+  const timer = [rule, '❯ ', rule, '⚠ Usage limit reached · limit resets Jan 2, 13:15',
+    'Continuing automatically at Jan 2,', '13:15 · esc to cancel', '5h ████ 100% | ⎇ work/fix-12 | mcp ✓']
+  const mode = ['⏵⏵ auto mode on (shift+tab to cycle)', '· ← for agents']
+  for (const extra of [[], mode, ['⏸ manual mode on · ? for shortcuts · ← 2 agents']]) {
+    const live = screen([...timer, ...extra])
+    expect(readInput('claude-code', live).input).toBe('message')
+    expect(detectorMessageField('claude-code', live)).toBe(true)
+    expect(heldScreen('claude-code', live)).toBeUndefined()
+  }
+  for (const other of [
+    timer.map(row => row.replace('at Jan 2', 'at Jan 3')),
+    timer.map(row => row.replace('13:15', '24:00')),
+    [...timer, 'Enter to confirm'],
+    [...timer, '⎇ work/fix-12 Enter to confirm'],
+    [...timer, '⎇ work/fix-12', '❯ 1. Yes'],
+    [...timer, '⎇'],
+    [...timer, ...mode, '· esc to interrupt'],
+    [...timer, ...mode, 'Enter to confirm · Esc to cancel'],
+    [...timer.slice(0, -1), '· /usage-credits to']
+  ]) expect(readInput('claude-code', screen(other)).composer).toBeUndefined()
   for (const other of [footer, [rule, '❯ Switch account', '  ❯ 1. Yes', '  2. No', rule, ...footer],
     [...rows, 'Enter to confirm'], [...rows, '  1. Yes'],
     rows.map(row => row.replace('at 1am', 'at 2am')), [rule, '❯ 1. Allow', rule, ...footer]]) {

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { collectLeaves, updateLeaf, type LeafNode } from '@/lib/layout-tree'
+import { heldScreen, remoteInput } from '@/lib/remote-input'
 import { poolWaitKey, readPoolWaits, savePoolWait } from '@/lib/pool-wait-storage'
 import type { HandoffDeliveryCallbacks, HandoffDeliveryOptions } from '@/lib/handoff-delivery'
 import { RESET_GRACE_MS } from '@/lib/pool-wait'
@@ -42,6 +43,11 @@ vi.mock('./account-switch-runtime', async original => ({
   setSessionCopyObserver: (fn: typeof io.copied) => { io.copied = fn }
 }))
 
+function view() {
+  const rows = io.screen.split('\n')
+  return { rows, cursor: 1, cols: 60, plain: (i: number) => rows[i] }
+}
+
 vi.mock('@/lib/terminal-registry', () => ({
   getTerminalSpawnId: () => io.spawn,
   getTerminalGeneration: () => io.generation,
@@ -52,8 +58,8 @@ vi.mock('@/lib/terminal-registry', () => ({
   getKeyEventCount: () => 0,
   paneHasPromptDraft: () => io.draft,
   readScreenText: () => io.screen,
-  getRemoteInput: () => ({ input: 'message', composer: { empty: !io.draft } }),
-  getRemoteScreen: () => io.dialog ? { requestedAt: 123 } : {}
+  getRemoteInput: () => io.screen ? remoteInput('claude-code', view()) : { input: 'message', composer: { empty: !io.draft } },
+  getRemoteScreen: () => io.dialog ? { requestedAt: 123 } : { held: heldScreen('claude-code', view()) }
 }))
 vi.mock('@/tauri/sessions', () => ({
   onAgentSession: async (cb: (e: AgentSessionEvent) => void) => {
@@ -539,6 +545,63 @@ describe('pool switch runtime', () => {
     requestAccountSwitch(id(), 'a')
     expect(io.log.mock.calls.map(c => c.slice(1))).toEqual([
       ['queued', { hold: 'draft', source: 'user' }], ['dropped', { reason: 'cancelled', source: 'user' }]])
+  })
+
+  const retry = (when: string, extra = '') => [
+    '────────────────', '❯ ', '────────────────',
+    '⚠ Usage limit reached · limit resets ' + when,
+    'Continuing automatically at ' + when + ' · esc', 'to cancel' + extra
+  ].join('\n')
+
+  it.each([
+    ['threshold', retry('1am', ' · /usage-credits to continue now\n⎇ dev | mcp ✓')],
+    ['member', retry('13:30', ' · /usage-credits to continue now')],
+    ['joining', retry('Jan 2, 1am', ' · /usage-credits to continue now')],
+    ['joining', retry('1am')]
+  ])('moves a fixed account past the live Claude retry timer without Esc (%s, case %#)', async (mode, screen) => {
+    io.screen = screen
+    start()
+    if (mode === 'joining') {
+      useAccountPoolStore.setState({ pools: [{ ...pool, members: ['b'] }] })
+      requestAccountSwitch(id(), 'b', undefined, 'p')
+    } else if (mode === 'threshold') {
+      preparing(NOTICE_FALLBACK_MS + 1)
+      tickPoolRotations()
+    } else {
+      useAccountPoolStore.setState({ blocks: { a: NOW + 3_600_000 } })
+      tickPoolRotations()
+    }
+    await flush()
+    expect(usePendingSwitchStore.getState().hold[id()]).toBeUndefined()
+    expect(io.transfer).toHaveBeenCalledOnce()
+    expect(leaf()).toMatchObject({ accountId: 'b', poolId: 'p' })
+    if (mode === 'threshold') {
+      io.screen = ''
+      session()
+      agent('idle', NOW + 100)
+      await flush()
+      expect(io.deliver).toHaveBeenCalledOnce()
+    }
+  })
+
+  it.each(['draft', 'question', 'hook', 'turn', 'change during copy'])('keeps the retry switch queued for a %s', async mode => {
+    start()
+    io.screen = retry('13:30')
+    if (mode === 'draft') io.screen = io.screen.replace('❯ ', '❯ keep me')
+    if (mode === 'question') io.screen += '\nEnter to confirm · Esc to cancel'
+    if (mode === 'hook') io.dialog = true
+    if (mode === 'turn') agent('working')
+    if (mode === 'change during copy') io.transfer.mockImplementationOnce(async () => {
+      io.screen += '\nEnter to confirm · Esc to cancel'
+      return true
+    })
+    useAccountPoolStore.setState({ blocks: { a: NOW + 3_600_000 } })
+    tickPoolRotations()
+    await flush()
+    expect(leaf().accountId).toBe('a')
+    expect(io.transfer).toHaveBeenCalledTimes(mode === 'change during copy' ? 1 : 0)
+    expect(usePendingSwitchStore.getState().hold[id()]).toBe(
+      mode === 'draft' ? 'draft' : mode === 'turn' ? 'agent-working' : 'agent-blocked')
   })
 
   it('never overrides an open dialog after the 15 minute detector timeout', async () => {
