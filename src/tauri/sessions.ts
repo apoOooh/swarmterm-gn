@@ -10,6 +10,37 @@ import type { SavedWorkspaceInspection } from '@/lib/saved-workspace-restore'
 export const listAgentSessions = (folder: string, accountId?: string): Promise<AgentSessionEntry[]> =>
   invoke('list_agent_sessions', { folder, accountId })
 
+/** PC-only metadata. A phone gets connection-local handles, never these IDs. */
+export type ResumeProfile = { agentId: string; accountId?: string }
+export type ResumeEntry = {
+  agentId: string
+  sessionId: string
+  title: string
+  updatedAtMs: number
+  accountIds: (string | null)[]
+  /** null = Default, absent = no unique owner among the requested members. */
+  ownerAccountId?: string | null
+  historyId: string
+  revision: string
+}
+export type ResumeListing = {
+  sessions: ResumeEntry[]
+  cursor?: string
+  omitted: { reason: 'oversized' | 'unverified' | 'unavailable' | 'limit'; sessionId?: string }[]
+}
+
+export function listResumeCatalog(
+  folder: string, profiles: ResumeProfile[], cursor?: string, remote = false,
+): Promise<ResumeListing> {
+  return invoke('list_resume_catalog', { folder, profiles, cursor, remote })
+}
+
+export function verifyResumeSession(
+  folder: string, agentId: string, sessionId: string, accountId: string | undefined, revision: string, remote = false,
+): Promise<boolean> {
+  return invoke('verify_resume_session', { folder, agentId, sessionId, accountId, revision, remote })
+}
+
 /** `fresh`: Claude started a new conversation (start, `/clear`): no turn yet. */
 export interface AgentSessionEvent { terminalId: string; spawnId: string; agentId: string; sessionId: string; atMs: number; fresh?: boolean }
 export const onAgentSession = (handler: (e: AgentSessionEvent) => void): Promise<UnlistenFn> =>
@@ -33,7 +64,7 @@ export const readAgentThread = (agentId: string, sessionId: string, accountId?: 
 /** Resolves false when the session has no transcript yet (nothing to copy). */
 export const transferAgentSession = (
   agentId: string, sessionId: string, fromAccountId: string | undefined,
-  toAccountId: string | undefined, approved?: TransferProfiles, cwd?: string, guard?: TransferGuard
+  toAccountId: string | undefined, approved?: TransferProfiles, cwd?: string, guard?: TransferGuard & { revision?: string }
 ): Promise<boolean> => {
   // Rust asks once after staging. A torn-down renderer, failed check or
   // missed reply must leave the destination unpublished.
@@ -47,7 +78,8 @@ export const transferAgentSession = (
   }
   return invoke('transfer_agent_session', { ready, request: { agentId, sessionId, fromAccountId: fromAccountId ?? null,
     toAccountId: toAccountId ?? null, approved, cwd, poolId: guard?.poolId, joining: guard?.joining ?? false,
-    expectedPool: guard?.binding?.expectedPool, fromIdentity: guard?.binding?.fromIdentity, toIdentity: guard?.binding?.toIdentity } })
+    expectedPool: guard?.binding?.expectedPool, fromIdentity: guard?.binding?.fromIdentity, toIdentity: guard?.binding?.toIdentity,
+    revision: guard?.revision } })
 }
 
 export const matchesClaudeRecipient = (accountId: string | undefined, target: string, expected: string): Promise<boolean> =>
